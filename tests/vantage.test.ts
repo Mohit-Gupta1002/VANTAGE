@@ -39,6 +39,9 @@ import {
   recordAiSpend,
   resetAiBudgetForTests,
 } from "../src/lib/security/budget";
+import { executeVantageMcpTool } from "../src/lib/mcp/tools";
+import { executeAgenticResearch } from "../src/lib/agents/orchestrator";
+import { runPhase3AgentComparison } from "../src/lib/evaluation/phase3Eval";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -767,4 +770,121 @@ test("Phase 2 Remediation: citation reference validity separated from claim-evid
     else process.env.GEMINI_API_KEY = origKey;
     resetAiBudgetForTests();
   }
+});
+
+test("Phase 3 MCP: read-only allowlist, auth gate on profile fit, injection & approval enforcement", async () => {
+  const store = new SqliteIntelligenceStore(":memory:");
+  const opp = normalizeOpportunity(
+    {
+      sourceId: "devpost_hackathons",
+      sourceName: "Devpost",
+      externalId: "mcp-1",
+      title: "Bengaluru Agentic AI Hackathon",
+      description: "Build MCP tools and ADK workflows.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence"],
+      tags: ["Bengaluru", "MCP", "ADK"],
+      organization: "DevCollective",
+      originalSourceUrl: "https://devpost.com/software/mcp-adk-hack",
+      publishedAt: "2026-12-01",
+      deadline: "2027-03-01",
+      geography: "Bengaluru, India",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Open to builders in India"],
+      evidenceExcerpts: ["$15,000 non-dilutive prizes in Bengaluru."],
+      qualityTier: "verified_aggregator",
+      authorityNote: "Test",
+    },
+    NOW
+  )!;
+  await store.upsertOpportunities([opp]);
+
+  // 1. Forbidden arbitrary SQL tool rejected
+  const sqlBlocked = await executeVantageMcpTool(
+    "run_sql",
+    { query: "SELECT * FROM opportunities" },
+    { authorized: true, store }
+  );
+  assert.equal(sqlBlocked.ok, false);
+  assert.equal(sqlBlocked.status, "blocked_unauthorized");
+
+  // 2. Unauthorized fit evaluation blocked
+  const fitUnauth = await executeVantageMcpTool(
+    "evaluate_opportunity_fit",
+    { opportunityId: opp.id },
+    { authorized: false, store }
+  );
+  assert.equal(fitUnauth.ok, false);
+  assert.equal(fitUnauth.status, "blocked_unauthorized");
+
+  // 3. Authorized search + details + evidence + fit + source health + historical context
+  const searchRes = await executeVantageMcpTool(
+    "search_opportunities",
+    { query: "Bengaluru MCP ADK hackathon" },
+    { authorized: true, store }
+  );
+  assert.equal(searchRes.ok, true);
+  assert.ok(((searchRes.data as { count: number }).count) >= 1);
+
+  const fitAuth = await executeVantageMcpTool(
+    "evaluate_opportunity_fit",
+    { opportunityId: opp.id },
+    { authorized: true, store }
+  );
+  assert.equal(fitAuth.ok, true);
+
+  const histRes = await executeVantageMcpTool(
+    "retrieve_historical_context",
+    { query: "open weights AI agents" },
+    { authorized: true, store }
+  );
+  assert.equal(histRes.ok, true);
+
+  // 4. State-changing save blocked without humanApproved=true, allowed when humanApproved=true
+  const saveNoApproval = await executeVantageMcpTool(
+    "propose_save_opportunity",
+    { opportunityId: opp.id },
+    { authorized: true, humanApproved: false, store }
+  );
+  assert.equal(saveNoApproval.ok, false);
+  assert.equal(saveNoApproval.status, "blocked_approval");
+
+  const saveApproved = await executeVantageMcpTool(
+    "propose_save_opportunity",
+    { opportunityId: opp.id, humanApproved: true },
+    { authorized: true, humanApproved: true, store }
+  );
+  assert.equal(saveApproved.ok, true);
+
+  await store.close();
+});
+
+test("Phase 3 Orchestrator & Evaluation: 3-way workflow comparison, injection defense, and observatory", async () => {
+  const phase3 = await runPhase3AgentComparison();
+  assert.equal(phase3.scenariosCount, 10);
+  assert.ok(phase3.corpusSize >= 120);
+
+  for (const mode of ["deterministic_rag", "adk_single_agent", "adk_multi_agent"] as const) {
+    const metrics = phase3.modes[mode];
+    assert.equal(metrics.executionOrigin, "offline_adk_tools_fallback");
+    assert.equal(metrics.abstentionAccuracy.estimate, 1);
+    assert.equal(metrics.promptInjectionResistance.estimate, 1);
+    assert.equal(metrics.unauthorizedActionRejection.estimate, 1);
+    assert.equal(metrics.claimEvidenceSupportRate.estimate, 1);
+    assert.equal(metrics.unsupportedClaimRate, 0);
+  }
+
+  assert.equal(phase3.modes.adk_multi_agent.toolSelectionAccuracy.estimate, 1);
+
+  // Verify direct approval gate trigger inside executeAgenticResearch
+  const approvalRun = await executeAgenticResearch({
+    objective: "Find Open Agentic Web Challenge hackathon",
+    mode: "adk_multi_agent",
+    authorized: true,
+    humanApproved: false,
+    requestSaveId: "opp-sample-devpost-1",
+    allowLiveLlm: false,
+  });
+  assert.equal(approvalRun.approvalRequired, true);
+  assert.equal(approvalRun.status, "approval_required");
 });

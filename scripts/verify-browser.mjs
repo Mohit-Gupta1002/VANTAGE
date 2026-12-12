@@ -118,7 +118,18 @@ async function runBrowserVerification() {
     await searchInput.fill("AI hackathon");
     await submitBtn.click();
     await page.waitForSelector("text=Method: bm25", { timeout: 10_000 });
-    console.log("✓ Browser Retrieval Mode selector (hybrid_reranked -> bm25) verified");
+    console.log("✓ Browser Retrieval Mode selector (hybrid_rrf -> bm25) verified");
+
+    // Verify Phase 3 Agent Execution Observatory in browser (adk_multi_agent)
+    const execModeSelect = page.getByLabel("Execution Mode");
+    await execModeSelect.selectOption("adk_multi_agent");
+    await submitBtn.click();
+    await page.waitForSelector('[data-testid="agent-observatory"]', { timeout: 15_000 });
+    const obsText = await page.locator('[data-testid="agent-observatory"]').innerText();
+    assert.match(obsText, /Agent Execution Observatory/i, "Agent Observatory header missing");
+    assert.match(obsText, /MCP Tool Invocations/i, "MCP tool invocations trace missing");
+    console.log("✓ Browser Agent Execution Observatory (adk_multi_agent + MCP trace) verified");
+    await execModeSelect.selectOption("deterministic_rag");
 
     // Close Research Modal via close button
     await page.locator("div.fixed.inset-0 button").first().click();

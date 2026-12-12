@@ -27,16 +27,18 @@ Implemented in `src/lib/security/auth.ts` and `src/app/api/auth/session/route.ts
 - **`POST /api/ingestion/run`**:
   - Enforced by `verifyIngestAuthorization()` (`VANTAGE_INGEST_TOKEN` or fallback to `VANTAGE_ADMIN_TOKEN`, timing-safe check).
   - Sliding-window rate limit: max 4 ingestion runs per minute per client (`429 Too Many Requests` with `Retry-After`).
-- **`POST /api/research`**:
+- **`POST /api/research` & AI Budget Limits (`src/lib/security/budget.ts`)**:
   - Sliding-window rate limit: max 30 queries per minute per client.
-  - Input length validated (2–300 chars) and sanitized; `retrievalMode` strictly checked against allowlist (`bm25 | semantic | hybrid_rrf | hybrid_reranked`).
-  - `GEMINI_API_KEY` stays strictly server-side; client bundles never receive AI keys.
+  - Paid Gemini model calls (`text-embedding-004`, `gemini-2.5-flash`) are gated behind `verifyWorkstationAuthorization()` plus hourly request caps (`VANTAGE_AI_MAX_HOURLY_REQUESTS`, default `60`) and daily spend caps (`VANTAGE_AI_MAX_DAILY_USD`, default `$1.00 USD`). Unauthenticated or over-budget callers fail closed when `requireLiveModel: true` (`401`/`429`) or cleanly fall back to free deterministic local tools.
+- **`POST /api/agents/research` & `/api/internal/mcp`**:
+  - Agentic runs enforce objective-level `detectPromptInjection()`, `ModelArmorInspector` screening, read-only tool allowlists (explicitly blocking `run_sql`, `exec_shell`, `read_file`, arbitrary `fetch_url`), loop prevention (`maxDuplicateCalls = 2`), max tool-call caps (`12`), max ADK step limit (`RunConfig(max_llm_calls=10)`), `25s` timeouts, secret redaction (`redact_secrets`), and mandatory `humanApproved: true` + authorization before `propose_save_opportunity`.
+  - MCP tool `evaluate_opportunity_fit` rejects unauthenticated callers with HTTP `403` (`blocked_unauthorized`).
 
 ### D. Secret Handling, Citation Verification & Structured Logging
 Implemented in `src/lib/logging/logger.ts` and `src/lib/rag/synthesizer.ts`:
 - All server secrets remain strictly server-side (no `NEXT_PUBLIC_*` secret keys).
-- `verifyClaimsAgainstChunks()` treats LLM outputs as untrusted: any fabricated `chunkId` not matching an actually retrieved chunk is dropped before serialization to the client.
-- `logEvent()` emits structured JSON logs while automatically redacting keys matching `token`, `secret`, `key`, `password`, `authorization`, `cookie`, `database_url`, and inline `Bearer ...` or URL credential strings.
+- `verifyClaimsAgainstChunks()` explicitly separates `citationReferenceValid` (chunk ID existence) from `supportedByEvidence` (token & numeric fact entailment against cited excerpts); contradicted or hallucinated figures are never marked `verified: true`.
+- `logEvent()` emits structured JSON logs while automatically redacting keys matching `token`, `secret`, `key`, `password`, `authorization`, `cookie`, `gemini_api_key`, `database_url`, and inline `Bearer ...` strings.
 
 ### E. Fault Isolation, Timeouts & Bounded Retries
 - `safeFetch()` enforces per-source `AbortSignal.timeout` (10–12s), max 2 exponential-backoff retries, max 5 MB response byte caps, and per-source rate limits.

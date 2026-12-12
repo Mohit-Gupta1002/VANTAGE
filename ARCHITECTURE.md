@@ -8,7 +8,7 @@
 - **Unbounded fallback research**: `executeResearchQuery()` performed naive `.includes()` matching and silently fell back to returning the first 3 seed signals even when zero signals matched the query.
 - **No external ingestion**: No adapters, no URL canonicalization, no deduplication, no deadline expiration tracking, and no SSRF/sanitization guardrails.
 
-### New Architecture (v0.2 Phase 1 & Phase 2 Hybrid RAG)
+### New Architecture (v0.3 Phases 1, 2 & 3 Agentic + MCP)
 ```
 Public Sources (8 Allowlisted HTTPS APIs / Feeds)
    │
@@ -20,18 +20,16 @@ Persistence Layer (IntelligenceStore -> SQLite WAL / Atomic JSON Fallback)
    │   ├── opportunities, signals, source_health, ingestion_runs, profile, user_opportunities
    │   └── document_chunks & embedding_cache (Phase 2 persistent vector & chunk tables)
    │
-   ├──► Post-Ingestion Metadata-Aware Chunking & Cached Embeddings (src/lib/rag/chunker.ts + embeddings.ts)
-   ├──► Phase 2 Hybrid RAG Pipeline (src/lib/research/index.ts + src/lib/rag/*)
-   │      ├── Lexical BM25 (Okapi BM25 field-weighted baseline)
-   │      ├── Dense Vector Search (searchVectorChunks: Gemini text-embedding-004 or LocalSemanticHash)
-   │      ├── Reciprocal Rank Fusion (fuseWithRRF, k=60)
-   │      ├── Deterministic Multi-Signal Reranker (rerankCandidates)
-   │      └── Grounded Claim Synthesizer (synthesizeGroundedClaims + verifyClaimsAgainstChunks)
-   ├──► Deterministic Quality + Personal Fit Ranker (src/lib/scoring.ts)
-   └──► App Router REST APIs (/api/auth/session, /api/dashboard, /api/opportunities/*, /api/research, /api/ingestion/*)
-           │
-           ▼
-        Workstation UI (LIVE/CACHED/EXPIRED/DEMO badges + Research Evidence Panel + Execution Trace)
+   ├──► Post-Ingestion Metadata-Aware Chunking & Cached Embeddings (src/lib/rag/)
+   ├──► Phase 2 Hybrid RAG Pipeline (default: hybrid_rrf; also bm25, semantic, hybrid_reranked)
+   │      └── Grounded Claim Verifier (citationReferenceValid != supportedByEvidence)
+   ├──► Model Context Protocol Layer (src/lib/mcp/tools.ts + scripts/mcp-server.mjs + /api/internal/mcp)
+   │      └── 7 Read-Only Zod Tools + Approval-Gated propose_save_opportunity
+   ├──► Google ADK Orchestrator (adk_service/ + /api/agents/research + src/lib/agents/orchestrator.ts)
+   │      ├── Single-Agent Baseline (vantage_single_agent)
+   │      ├── Sequential Multi-Agent Pipeline (Discovery -> Research -> Critic -> Personal-Fit)
+   │      └── ADK before_tool_callback / after_tool_callback + ModelArmorInspector + Spend Caps
+   └──► Workstation UI (Evidence Panel + Agent Execution Observatory + Approval Gate)
 ```
 
 ---
@@ -84,19 +82,31 @@ Persistence Layer (IntelligenceStore -> SQLite WAL / Atomic JSON Fallback)
 
 ---
 
-## 5. Technology Choices
+## 5. Phase 3 Google ADK & Model Context Protocol (`adk_service/` + `src/lib/mcp/` + `src/lib/agents/`)
 
-| Layer | Choice | Rationale |
-|---|---|---|
-| Runtime | Node.js 24 (`node:sqlite`, `--experimental-strip-types`) | Zero native C++ build dependencies (`node-gyp` avoided), fast local SQLite WAL, native TS test execution |
-| Retrieval & RAG | Okapi BM25 + SQLite `document_chunks` / `embedding_cache` + RRF ($k=60$) + Deterministic Reranker | Measurable hybrid uplift over lexical baseline with persistent caching, sub-15ms offline latency, and zero mandatory cloud infra |
-| Optional AI Synthesis | Server-only `GEMINI_API_KEY` (`text-embedding-004`, `gemini-2.5-flash`) with deterministic fallback | Zero client key exposure, automatic fallback disclosures, verified chunk-level citations |
-| Framework | Next.js 16 App Router + TypeScript 5 Strict | Preserves existing UI workstation while enabling server-only storage/ingestion boundaries |
-| Security | Custom `safeFetch` + `sanitizeExternalText` + HMAC Cookie/Token Auth + `timingSafeEqual` | Eliminates SSRF, DNS rebinding, unsafe redirects, unauthenticated mutations, and prompt-injection vectors |
+1. **MCP Integration (`src/lib/mcp/tools.ts`, `scripts/mcp-server.mjs`, `/api/internal/mcp`)**:
+   - Registers 7 strictly read-only Zod-validated tools wrapping existing VANTAGE TypeScript services (no duplicate logic, no SQL/shell/filesystem/unrestricted fetch tools): `search_opportunities`, `get_opportunity_details`, `search_intelligence_signals`, `retrieve_evidence`, `get_source_health`, `evaluate_opportunity_fit` (authorized only), `retrieve_historical_context`.
+   - Separates `propose_save_opportunity` as an explicitly gated mutating action requiring both workstation authorization and `humanApproved: true`.
+2. **Python Google ADK Orchestrator (`adk_service/`)**:
+   - FastAPI microservice (`/health`, `/agents`, `/run`) implementing `google-adk` `LlmAgent`, `SequentialAgent`, `App`, `Runner`, `InMemorySessionService`, and `RunConfig(max_llm_calls=10)`.
+   - Compares `vantage_single_agent` against `vantage_orchestrator` coordinating 4 bounded sub-agents: `opportunity_discovery_agent`, `research_intelligence_agent`, `evidence_critic_agent`, and `personal_fit_agent`.
+   - Enforces `vantage_before_tool_callback` and `vantage_after_tool_callback` guardrails plus `ModelArmorInspector`.
+   - When `GEMINI_API_KEY` is unset or `ADK_SERVICE_URL` is offline, routes cleanly through deterministic MCP orchestration with explicit `offline_adk_tools_fallback` disclosure.
 
 ---
 
-## 6. Extension Points for Phases 3–5 (`src/lib/architecture/extensions.ts` & `src/lib/research/retrieverInterface.ts`)
+## 6. Technology Choices
+
+| Layer | Choice | Rationale |
+|---|---|---|
+| Runtime | Node.js 24 (`node:sqlite`, `--experimental-strip-types`) + Python 3.11 (`google-adk`) | Fast local SQLite WAL, zero C++ native build deps, official `google-adk` FastAPI orchestration |
+| Retrieval & RAG | Okapi BM25 + SQLite `document_chunks` / `embedding_cache` + RRF (`hybrid_rrf` default) | Highest Recall@5 (`0.9318`) & nDCG@5 (`0.9361`) over BM25 baseline with $0.00 offline fallback |
+| MCP Layer | `@modelcontextprotocol/sdk` + Zod schemas | Standardized stdio & authenticated HTTP tool interfaces over VANTAGE's deterministic core |
+| Security | `safeFetch`, HMAC Auth/Token, `budget.ts` caps, ADK callbacks, `ModelArmorInspector` | Prevents SSRF, unauthorized profile/save access, unbounded cloud spend, loops, and injection |
+
+---
+
+## 7. Extension Points for Phases 4–5 (`src/lib/architecture/extensions.ts`)
 
 Clean TypeScript interfaces are already defined for future integration:
 - **Retrieval**: `IntelligenceRetriever`, `EmbeddingProvider`, `VectorIndexAdapter` (RedisVL / pgvector), `RerankerProvider`.

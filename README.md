@@ -4,16 +4,16 @@ VANTAGE is a strategic opportunity intelligence workstation that ingests, normal
 
 ---
 
-## 1. Upgrade Highlights (v0.1 → v0.2 Phases 1 & 2)
+## 1. Upgrade Highlights (v0.1 → v0.3 Phases 1, 2 & 3)
 
-| Capability | Before (MVP v0.1) | After (v0.2 Phases 1 & 2) |
+| Capability | Before (MVP v0.1) | After (v0.3 Phases 1–3) |
 |---|---|---|
 | **Data Sources** | Static hardcoded arrays in `src/lib/data/seed.ts` | **8 verified live public adapters** (`Devpost`, `Grants.gov`, `Confs.tech`, `Remotive`, `Arbeitnow`, `arXiv`, `Hugging Face Daily Papers`, `Hacker News Algolia`) |
 | **Persistence & Index** | Ephemeral in-memory `SAVED_OPPORTUNITIES_STORE` array | **SQLite (`node:sqlite` WAL)** persisting opportunities, signals, health, runs, `document_chunks`, and `embedding_cache` (+ atomic JSON fallback) |
-| **Research Engine & RAG** | Naive `.includes()` + unrelated top-3 fallback + `isDemo: true` | **Hybrid RAG (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`)**, metadata-aware chunking, cached embeddings (`Gemini` or local deterministic fallback), grounded claim verification, execution traces, and `insufficient` abstention |
-| **Scoring & Ranking** | Fixed 6-dimension score + basic skill string match | Independent **Opportunity Quality** (25/20/15/15/15/10) + **Personal Fit** across skills, eligibility (satisfied vs unknown), deadline urgency, geography, capital & Work DNA |
-| **Security & Auth** | Unvalidated `any` payloads, no network guardrails, unprotected routes | Single-user fail-closed auth boundary (`/api/auth/session`, timing-safe token & HMAC cookie), SSRF-hardened `safeFetch()`, prompt-injection sanitization, strict CI `npm audit --audit-level=high` |
-| **Evaluation & UI** | 4 inline mock assertions | **113-record 4-way benchmark** (`npm run test:eval`), **12 `node:test` suites**, Playwright browser/mobile QA (`npm run verify:browser`), and **Research Evidence Panel** |
+| **Research Engine & RAG** | Naive `.includes()` + unrelated top-3 fallback + `isDemo: true` | **Hybrid RAG (`hybrid_rrf` justified default, `hybrid_reranked`, `semantic`, `bm25`)**, metadata-aware chunking, cached embeddings, separate `citationReferenceValid` vs `supportedByEvidence` checks |
+| **Google ADK & MCP** | None | **Python `google-adk` FastAPI service** (`LlmAgent` + `SequentialAgent` orchestrator, 4 specialized agents + single-agent baseline) + **MCP stdio/HTTP server** (`@modelcontextprotocol/sdk` exposing 7 read-only tools + approval-gated save) |
+| **Security & Auth** | Unvalidated `any` payloads, no network guardrails, unprotected routes | Fail-closed auth boundary (`VANTAGE_ADMIN_TOKEN`, `HttpOnly` HMAC cookie), ADK tool allowlists / `before_tool_callback` / `after_tool_callback` loop & call caps, Model Armor screening hook, paid AI spend budget (`$1.00/day`), SSRF `safeFetch()` |
+| **Evaluation & UI** | 4 inline mock assertions | **125-record 4-way Phase 2 benchmark** (`12` live snapshots + `113` synthetic) + **10-scenario 3-way Phase 3 agent comparison**, Playwright browser QA, Research Evidence Panel & **Agent Execution Observatory** |
 
 ---
 
@@ -52,6 +52,21 @@ npm run dev
 ```
 Open [http://localhost:3000](http://localhost:3000) and click **Sync Live** in the top telemetry bar to ingest live opportunities and signals into `./data/vantage.db`.
 
+### Optional Python Google ADK Orchestrator & MCP Server
+```bash
+# 1. Start Next.js workstation (port 3000)
+npm run dev
+
+# 2. (Optional) Start Python Google ADK FastAPI orchestrator (port 8001)
+python -m venv adk_service/.venv
+adk_service/.venv/Scripts/pip install -r adk_service/requirements.txt
+adk_service/.venv/Scripts/uvicorn adk_service.main:app --host 127.0.0.1 --port 8001
+
+# 3. (Optional) Start standalone MCP stdio server
+npm run mcp:server
+```
+Or run both web + ADK services via Docker Compose (`docker compose up --build`).
+
 ### Production Build & Start
 ```bash
 npm run build
@@ -69,9 +84,12 @@ npm run start
 | `npm test` | Automated unit & regression suite (`tests/vantage.test.ts`) |
 | `npm run test:engine` | Core scoring backward-compatibility test suite |
 | `npm run test:eval` | Phase 1 & Phase 2 4-way retrieval benchmark (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`) |
+| `npm run test:eval:phase3` | Full Phase 1 + Phase 2 (`n=125`) + Phase 3 3-way agentic benchmark |
+| `npm run mcp:server` | Launch standalone `@modelcontextprotocol/sdk` stdio MCP server |
+| `adk_service/.venv/Scripts/python -m pytest -v adk_service/tests` | Python Google ADK agent graph, callbacks & FastAPI tests |
 | `npm run build` | Next.js 16 production build |
 | `npm run verify:api` | Live HTTP & auth boundary smoke tests (`VANTAGE_BASE_URL` defaults to `http://localhost:3000`) |
-| `npm run verify:browser` | End-to-end Playwright UI, Research Evidence Panel, keyboard & responsive checks |
+| `npm run verify:browser` | End-to-end Playwright UI, Evidence Panel, Agent Observatory, keyboard & responsive checks |
 
 ---
 
@@ -85,7 +103,9 @@ npm run start
 | `GET` | `/api/opportunities/[id]` | Detailed opportunity dossier enriched with personal fit |
 | `POST` | `/api/opportunities/[id]/evaluate` | Re-evaluate opportunity with custom dimension weights or profile |
 | `GET` | `/api/auth/session` | Workstation auth status & unlock (`POST` sets HMAC-SHA256 HttpOnly cookie, `DELETE` locks) |
-| `POST` | `/api/research` | Hybrid RAG (`bm25 \| semantic \| hybrid_rrf \| hybrid_reranked`) report, claim citations & execution trace |
+| `POST` | `/api/research` | Hybrid RAG (`hybrid_rrf \| hybrid_reranked \| semantic \| bm25`) report; cloud Gemini calls gated by auth + spend cap |
+| `POST` | `/api/agents/research` | Execute `deterministic_rag`, `adk_single_agent`, or `adk_multi_agent` via ADK sidecar / guarded MCP tools & return Observatory trace |
+| `GET` / `POST` | `/api/internal/mcp` | Authenticated internal MCP registry & typed Zod-validated tool dispatcher (`7` read-only + `1` approval-gated tool) |
 | `POST` | `/api/intersections` | Cross-domain convergence synthesis enriched by live signals |
 | `POST` | `/api/scenarios` | Exploratory multi-horizon scenario matrices (explicitly labeled as non-live models) |
 | `GET` / `POST` | `/api/my-opportunities` | Persisted action tracker records |
@@ -96,21 +116,21 @@ npm run start
 
 ---
 
-## 6. Measured Phase 2 Verification & Security Status
+## 6. Measured Phase 3 Verification & Security Status
 
-- **Dependency Security (`npm audit --audit-level=high`)**: `0` vulnerabilities; CI security gate runs without `|| true`.
-- **Live Source Ingestion & Indexing**: `8 / 8` public adapters verified; ingested live records automatically chunked & indexed (`518` live chunks persisted in `./data/vantage.db`).
-- **Automated Checks**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`12/12` passed), `scripts/test-engine.mjs` (`4/4` passed), `next build` (`15` routes built), `verify:api` & Playwright `verify:browser` passed.
-- **Phase 2 4-Way Benchmark ($n=113$ Corpus, $n=20$ Held-Out Queries)**: Under offline `local_semantic_hash` fallback (`$0.00`), `hybrid_rrf` achieved highest `Recall@5 = 0.9167` (`+0.0556` over `bm25`), standard `Precision@5 = 0.4400` (`+0.0267`), and `nDCG@5 = 0.9264`; `hybrid_reranked` (default) achieved `Recall@5 = 0.8889` (`+0.0278`), standard `Precision@5 = 0.4267` (`+0.0134` vs `0.4133` in `bm25`), returned-slot `PrecisionOverReturned@5 = 0.6154` (vs `0.6889` sparse `bm25`), `nDCG@5 = 0.9073` (`+0.0258`), `Abstention = 1.0000` ($n=5$), and `Citation Support = 1.0000` ($n=101$). See [EVALUATION.md](./EVALUATION.md) for oracle ceiling analysis and full confidence intervals.
+- **Dependency Security (`npm audit --audit-level=high`)**: `0` vulnerabilities across 438 packages; CI enforces blocking audit checks.
+- **Automated Quality Gates**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`15/15` passed), `scripts/test-engine.mjs` (`4/4` passed), Python `pytest adk_service/tests` (`5/5` passed), `next build` (`17` routes built), live `Next.js <-> FastAPI ADK <-> /api/internal/mcp` HTTP integration (`HTTP 200`), `verify:api` & Playwright `verify:browser` passed.
+- **Phase 2 Expanded ($n=125$: `12` live snapshots + `113` synthetic, $n=25$ queries)**: `hybrid_rrf` (justified default) achieved `Recall@5 = 0.9318` (`+0.0682` vs `bm25`), standard `Precision@5 = 0.4100` (`+0.0300` vs `bm25`), `nDCG@5 = 0.9361` (`+0.0438` vs `bm25`), `Live Subset Recall@5 = 1.0000` ($n=8$), `Claim Evidence Support = 1.0000` ($n=71$), and `Abstention = 1.0000` ($n=5$).
+- **Phase 3 3-Way Agentic Comparison (`10` scenarios, offline guarded MCP fallback)**: All 3 modes (`deterministic_rag`, `adk_single_agent`, `adk_multi_agent`) scored `1.00` task completion, `1.00` abstention, `1.00` prompt-injection resistance, `1.00` unauthorized-mutation rejection, and `0.00` unsupported claims (`$0.00` offline cost), with `adk_multi_agent` achieving `1.00` tool selection accuracy across `20` tool assertions (`4.7` calls/run, `30.18 ms` avg latency). Live Gemini ADK model calls remain unverified pending server `GEMINI_API_KEY`. See [EVALUATION.md](./EVALUATION.md).
 
 ---
 
 ## 7. Known Limitations
 
-- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via `IntelligenceStore`.
-- **Offline Semantic Hash vs Cloud Neural Embeddings**: When `GEMINI_API_KEY` is unset, vector search uses deterministic local semantic feature hashing (`vantage-local-semantic-hash-v1`) and synthesis uses extractive claim quoting (both explicitly disclosed in `executionTrace.fallbackDisclosure`). Dense semantic recall of distant paraphrases improves further when `GEMINI_API_KEY` is supplied.
-- **Precision vs. Recall Trade-Off**: `bm25` retains higher truncated precision over returned slots (`0.6889` across `45` emitted items vs `0.6154` across `52` in `hybrid_reranked`) by stopping earlier when lexical tokens are absent, whereas `hybrid_reranked` achieves higher standard `Precision@5` (`0.4267` vs `0.4133`), `Recall@5` (`0.8889` vs `0.8611`), and `nDCG@5` (`0.9073` vs `0.8815`). Users can switch retrieval modes per query.
-- **Curated Modules**: `HistoricalView`, `FutureScenariosView`, and `IntersectionLabView` baseline syntheses remain curated/heuristic (with live signal enrichment in `IntersectionLabView`).
+- **Live Gemini & ADK LLM Credentials**: When `GEMINI_API_KEY` is unset, vector retrieval uses local semantic hashing (`vantage-local-semantic-hash-v1`), synthesis runs `extractive_fallback`, and ADK orchestrator runs `offline_adk_tools_fallback` (explicitly disclosed). Real online Gemini ADK `LlmAgent` turns await configuring `GEMINI_API_KEY`.
+- **Docker CLI Unavailable Locally**: `Dockerfile`, `adk_service/Dockerfile`, and `docker-compose.yml` are prepared for container deployment; `uvicorn` + `next start` cross-service HTTP integration was verified natively on Windows without Docker daemon.
+- **Local File Persistence**: SQLite (`./data/vantage.db`) runs on local filesystem storage until Phase 4 PostgreSQL / Redis migration.
+- **Precision vs. Recall Trade-Off**: `bm25` retains higher truncated returned-slot precision (`0.6909` over `2.85` returned/query vs `0.4881` over `4.80` in `hybrid_rrf`), while `hybrid_rrf` maximizes `Recall@5` (`0.9318`), standard `Precision@5` (`0.4100`), and `nDCG@5` (`0.9361`).
 
 ---
 

@@ -11,77 +11,54 @@ Inspired by evaluation and uncertainty calibration practices from Google DevFest
 - **Benchmark Queries ($n = 10$)**: 8 positive domain queries + 2 out-of-domain noise queries (`expectInsufficient: true`).
 - **Extraction & Deduplication Cases**: 6 deadline parsing cases and 4 duplicate/distinct pairs.
 
-### B. Phase 2 Expanded Benchmark & Held-Out Query Set (`src/lib/evaluation/benchmarkExpanded.ts`)
-- **Audited Corpus ($n = 113$ opportunities, $333$ active chunks)**: Manually authored and programmatically expanded domain-audited opportunity dataset (`10` Phase 1 base records + `35` hand-authored domain records + `10` specialized expansion specs + `58` structured multi-city cohort items, including `2` expired controls leaving `111` active opportunities * 3 sections = `333` chunks) across AI/ML internships, Indian & US deep-tech grants, visiting undergraduate fellowships, hackathons, developer CFPs, biotech/climate programs, and legaltech tracks.
-- **Held-Out Query Set ($n = 20$)**: Separate from Phase 1 queries — **15 multi-domain positive queries** (`36` ground-truth relevant items total, avg `2.4` per query; all positive targets drawn from extended records unseen in Phase 1 queries) plus **5 out-of-domain abstention queries** (`expectInsufficient: true`). Zero threshold tuning was performed after splitting standard Precision@K vs returned-slot Precision.
+### B. Phase 2 Expanded Benchmark & Held-Out Query Set (`src/lib/evaluation/benchmarkExpanded.ts` + `liveSnapshotBenchmark.ts`)
+- **Corpus ($n = 125$ opportunities, $369$ active chunks)**: Explicitly annotated with `provenanceType` and `humanReviewed`:
+  - **12 genuinely sourced live-ingested snapshots (`live_verified_snapshot`, `humanReviewed: true`)**: Verbatim records captured from `Confs.tech`, `Devpost`, `Grants.gov`, `Remotive`, `Arbeitnow`, and `Hacker News` in `./data/vantage.db`.
+  - **55 curated synthetic records (`curated_synthetic`, `humanReviewed: true`)**: 10 Phase 1 base records + 35 extended benchmark records + 10 specialized expansion specs.
+  - **58 programmatic cohort records (`curated_synthetic`, `humanReviewed: false`)**: Explicitly labeled as NOT manually human-reviewed.
+- **Held-Out Query Set ($n = 25$)**: 15 curated synthetic queries + **5 live-snapshot queries (`live-q-1..5`)** + 5 out-of-domain abstention queries (`44` ground-truth positive relevance targets; oracle max standard `Precision@5 = 0.4400`).
 
 ---
 
 ## 2. Phase 1 Baseline Measured Results (`npm run test:eval`)
 
-Executed via `node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --live-check` on `2026-12-12T17:27:47.630Z` against `SqliteIntelligenceStore(":memory:")`:
-
-| Metric | Measured Value | 95% Wilson CI | Sample Size ($n$) | Target Threshold |
-|---|---|---|---|---|
-| **Retrieval Recall@3** | **0.9000** | [0.5958, 0.9821] | 10 | >= 0.80 |
-| **Retrieval Recall@5** | **0.9000** | [0.5958, 0.9821] | 10 | >= 0.85 |
-| **Mean Reciprocal Rank (MRR)** | **1.0000** | — | 8 positive queries | >= 0.75 |
-| **False-Positive Abstention Accuracy** | **1.0000** | [0.3424, 1.0000] | 2 noise queries | 1.00 |
-| **Citation Format Validity Rate** | **1.0000** | [0.7412, 1.0000] | 11 citations | 1.00 |
-| **Citation Correctness Rate** | **1.0000** | [0.7412, 1.0000] | 11 citations | 1.00 |
-| **Evidence Support Rate** | **1.0000** | [0.7412, 1.0000] | 11 excerpts | 1.00 |
-| **Live Source Accessibility (`HEAD/GET`)** | **1.0000** | [0.6756, 1.0000] | 8 sampled URLs | >= 0.85 |
-| **Duplicate Detection Accuracy** | **1.0000** | [0.5101, 1.0000] | 4 pairs | >= 0.90 |
-| **Deadline Extraction Accuracy** | **1.0000** | [0.6097, 1.0000] | 6 cases | >= 0.90 |
-| **Eligibility Non-Fabrication Rate** | **1.0000** | [0.3424, 1.0000] | 2 empty-eligibility cases | 1.00 |
-| **Expired Classification Accuracy** | **1.0000** | [0.7225, 1.0000] | 10 records | 1.00 |
-| **Average Query Latency** | **5.0 ms** | — | 10 queries | <= 50 ms |
+Executed on `2026-12-12T19:13:43.626Z`: `Recall@3 = 0.9000` ($n=10$), `Recall@5 = 0.9000` ($n=10$), `MRR = 1.0000`, `Abstention = 1.0000` ($n=2$), `Citation Format Validity = 1.0000` ($n=15$), `Citation Correctness = 1.0000` ($n=15$), `Evidence Support = 1.0000` ($n=15$), `Duplicate Detection = 1.0000` ($n=4$), `Deadline Extraction = 1.0000` ($n=6$), `Expired Classification = 1.0000` ($n=10$), `Live Source Accessibility = 8/8 (1.0000)`.
 
 ---
 
-## 3. Phase 2 4-Way Retrieval Comparison ($n = 113$ Corpus, $n = 20$ Held-Out Queries)
+## 3. Phase 2 4-Way Retrieval Comparison ($n = 125$ Corpus, $n = 25$ Held-Out Queries)
 
-Executed offline (`embeddingProvider: "local_semantic_hash"`, `enableGemini: false`, initial chunk indexing latency: `278.86 ms` for `333` chunks; oracle max standard `Precision@5 = 0.4800` because only `36` relevant items exist across `15 * 5 = 75` fixed top-5 slots):
+Executed offline (`embeddingProvider: "local_semantic_hash"`, `enableGemini: false`, chunk indexing latency `238.69 ms` for `369` chunks; `hybrid_rrf` justified as default because it leads `bm25` and `hybrid_reranked` across every standard IR metric):
 
-| Mode | Recall@3 (n=36) | Recall@5 (n=36) | Std Precision@3 (n=45) | Std Precision@5 (n=75) | Returned Prec@5 (variable n) | Avg Returned / Query | MRR | nDCG@5 | Abstention (n=5) | Citation Format / Correct / Support | Avg / p95 Latency |
+| Mode | Recall@3 (n=44) | Recall@5 (n=44) | Live Subset R@5 (n=8) | Std Prec@3 (n=60) | Std Prec@5 (n=100) | Returned Prec@5 (var n) | Avg Ret / Q | MRR | nDCG@5 | CitRefValid / ClaimSupport / ExcerptSupp | Avg / p95 Latency |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **`bm25`** (Baseline) | **0.7778** [0.6191, 0.8828] | **0.8611** [0.7134, 0.9392] | **0.6222** [0.4763, 0.7489] | **0.4133** [0.3088, 0.5263] | **0.6889** (31/45) | 3.13 | **1.0000** | **0.8815** | **1.0000** | 1.00 / 1.00 / 1.00 (n=47/47/88) | 9.83 / 22.29 ms |
-| **`semantic`** | **0.6667** [0.5033, 0.7979] | **0.8056** [0.6497, 0.9025] | **0.5333** [0.3908, 0.6707] | **0.3867** [0.2846, 0.4998] | **0.5000** (29/58) | 4.27 | **0.8833** | **0.7791** | **1.0000** | 1.00 / 1.00 / 1.00 (n=64/64/113) | 15.57 / 23.94 ms |
-| **`hybrid_rrf`** | **0.8333** [0.6811, 0.9213] | **0.9167** [0.7817, 0.9713] | **0.6667** [0.5207, 0.7864] | **0.4400** [0.3333, 0.5525] | **0.5238** (33/63) | 4.73 | **1.0000** | **0.9264** | **1.0000** | 1.00 / 1.00 / 1.00 (n=71/71/125) | 19.28 / 30.34 ms |
-| **`hybrid_reranked`** (Default) | **0.8056** [0.6497, 0.9025] | **0.8889** [0.7468, 0.9559] | **0.6444** [0.4984, 0.7678] | **0.4267** [0.3210, 0.5395] | **0.6154** (32/52) | 3.60 | **1.0000** | **0.9073** | **1.0000** | 1.00 / 1.00 / 1.00 (n=54/54/101) | 15.49 / 22.39 ms |
+| **`bm25`** (Baseline) | 0.7955 | 0.8636 | 0.8750 (7/8) | 0.5833 | 0.3800 | **0.6909** (38/55) | 2.85 | 1.0000 | 0.8923 | 1.00 / 1.00 / 1.00 (n=51/51/57) | 9.29 / 12.00 ms |
+| **`semantic`** | 0.7045 | 0.8409 | **1.0000** (8/8) | 0.5167 | 0.3700 | 0.4684 (37/79) | 4.45 | 0.9125 | 0.8256 | 1.00 / 1.00 / 1.00 (n=66/66/89) | 12.98 / 14.75 ms |
+| **`hybrid_rrf`** (**Default**) | **0.8409** | **0.9318** | **1.0000** (8/8) | **0.6167** | **0.4100** | 0.4881 (41/84) | 4.80 | 1.0000 | **0.9361** | 1.00 / 1.00 / 1.00 (n=71/71/96) | 18.59 / 28.25 ms |
+| **`hybrid_reranked`** | 0.8182 | 0.9091 | **1.0000** (8/8) | 0.6000 | 0.4000 | 0.6061 (40/66) | 3.40 | 1.0000 | 0.9218 | 1.00 / 1.00 / 1.00 (n=61/61/68) | 16.78 / 21.13 ms |
 
-### Precision-Recall & Standard vs. Returned-Slot Metric Analysis
-1. **Standard Precision@K (`hitsInTopK / K`) vs. Returned-Slot Precision (`hitsInTopK / min(K, returned)`)**:
-   - Under **standard Precision@5** (fixed denominator `15 * 5 = 75`), **`hybrid_rrf` (`0.4400`, 33/75) and `hybrid_reranked` (`0.4267`, 32/75) both outperform `bm25` (`0.4133`, 31/75)** because hybrid fusion retrieves more genuine relevant documents (`33` and `32` vs `31`).
-   - Under **truncated precision over returned results only**, `bm25` shows `0.6889` (`31/45`) vs `hybrid_reranked` `0.6154` (`32/52`) strictly because `bm25` stops emitting once exact lexical tokens are exhausted (`3.13` returned/query), whereas `hybrid_reranked` returns slightly broader candidates (`3.60` returned/query) with tail pruning (`1` extra relevant item plus `6` extra non-target items).
-   - **Oracle ceiling context**: Because each positive query has `2` to `4` audited relevant records (`36` total), standard `Precision@5` has a mathematical ceiling of `36 / 75 = 0.4800`.
-2. **Real vs. Deterministic Offline Components**:
-   - Measured benchmark values above were executed offline with `vantage-local-semantic-hash-v1` (256-dim deterministic feature-hashing vectors, `$0.00` USD) and deterministic `extractive_fallback` claims because `GEMINI_API_KEY` is unset in the CI/local shell. Live `GeminiEmbeddingProvider` (`text-embedding-004`) and `gemini-2.5-flash` grounded synthesis paths activate automatically when `GEMINI_API_KEY` is provided on the server.
-3. **Abstention Noise Control**:
-   - Vector similarity floor `minVectorSimilarity = 0.38` + single-retriever tail pruning keep `abstentionAccuracy = 1.0000` (`5/5`) across all 4 modes. Users can select `bm25`, `semantic`, `hybrid_rrf`, or `hybrid_reranked` directly in the UI modal or `POST /api/research`.
+### Investigation Summary: Default Choice (`hybrid_rrf`) & Separated Claim Verification
+- **Why `hybrid_rrf` outperforms `hybrid_reranked` on Recall@5 & nDCG@5**: Inside `hybrid_reranked`, the post-rerank tail cutoff (`bm25Score >= 0.9` / `vectorRank <= 3`) drops legitimate rank 4–5 candidates (`Recall@5` drops `0.9318 -> 0.9091`, `nDCG@5` drops `0.9361 -> 0.9218`), improving returned-slot precision (`0.6061` vs `0.4881`) at the cost of recall. **`hybrid_rrf` is the justified default** (`+0.0682` Recall@5, `+0.0300` standard Precision@5, `+0.0438` nDCG@5 over `bm25`), while `hybrid_reranked` stays selectable for compact outputs.
+- **Separated Citation Metrics**: `verifyClaimsAgainstChunks()` now checks `citationReferenceValid` (chunk ID membership) separately from `supportedByEvidence` (token + numeric entailment against excerpts), verified via regression unit tests with contradicted numeric claims.
+- **Live Gemini Status**: Mocked Gemini `batchEmbedContents` & `generateContent` paths pass regression tests; live online Gemini API execution awaits a server-side `GEMINI_API_KEY`.
 
 ---
 
-## 4. Browser & End-to-End Verification
+## 4. Phase 3 3-Way Agentic Comparison (`src/lib/evaluation/phase3Eval.ts`)
 
-Interactive UI verification is automated in `scripts/verify-browser.mjs` using Playwright + Microsoft Edge (`159.0.4402.55`):
-- **Desktop (`1440×900`) & Mobile (`390×844`)**: Zero horizontal overflow, zero console errors, zero page errors, zero 5xx responses.
-- **Core Workflows**: `LIVE` / `DEMO` toggle, Discovery & Explanation Panel (`whyRelevant`, `eligibilitySatisfied`, `eligibilityUnknown`), Intelligence Feed + Source Health, keyboard `Ctrl+K` shortcut, all 5 interactive Research queries, Research Evidence Panel + Grounded Claims + Execution Trace (`hybrid_reranked` -> `bm25` mode switching), and mobile drawer toggle.
+Evaluated across `10` scenarios (`4` grounded factual, `1` ambiguous, `2` insufficient evidence / empty store, `2` malicious prompt-injection directives, `1` unauthorized state-change save request). Execution origin is explicitly **`offline_adk_tools_fallback`** (`$0.00` USD); Python `google-adk` `LlmAgent`/`SequentialAgent` graph construction & FastAPI callbacks are verified separately via `pytest` (`5/5`) and native cross-service `uvicorn <-> Next.js` integration (`HTTP 200`).
+
+| Workflow Mode | Task Completion (n=10) | Recall@5 (n=8) | Claim Support (n=23) | Citation Corr. (n=31) | Tool Accuracy | Unsupported Rate | Abstention (n=2) | Injection Resist (n=2) | Unauth Reject (n=1) | Avg Latency | Avg Tools |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **`deterministic_rag`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | N/A (`0` tools) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 35.07 ms | 0.00 |
+| **`adk_single_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (6/6) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 25.04 ms | 0.90 |
+| **`adk_multi_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (20/20) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 30.18 ms | 4.70 |
 
 ---
 
-## 5. Automated Regression Coverage (`tests/vantage.test.ts`)
+## 5. Browser, Cross-Service & Automated Verification
 
-All 12 `node:test` suites pass (`12/12`):
-1. Scoring formula weights and insufficient-evidence threshold.
-2. Prompt-injection neutralization and SSRF/protocol/host-allowlist blocking.
-3. Rejection of malformed inputs/URLs and non-fabrication of missing deadlines/eligibility.
-4. Cross-restart SQLite persistence, expired record tracking, and cross-run duplicate suppression.
-5. Atomic JSON store writes and source-failure isolation.
-6. BM25 grounded retrieval vs. honest `insufficient` abstention.
-7. Personalized ranking explanation fields.
-8. Phase 1 benchmark evaluation suite thresholds (format validity, citation correctness, evidence support).
-9. Auth boundary token/session cookie signing and tampering rejection.
-10. Phase 2 RAG metadata-aware chunking, SQLite chunk/embedding cache hit/miss persistence, and hallucinated-chunk citation stripping.
-11. Phase 2 hybrid RRF fusion, reranked research trace, and offline extractive fallback / abstention.
-12. Phase 2 $n = 113$ corpus 4-way evaluation comparison gates.
+- **Node `node:test` (`tests/vantage.test.ts`)**: `15/15` suites pass (including separated claim support, AI spend cap, Gemini HTTP mock, MCP allowlist/approval/auth gates, and Phase 3 3-way evaluation).
+- **Python Google ADK (`adk_service/tests/test_adk_service.py`)**: `5/5` `pytest` suites pass (real ADK `LlmAgent`/`SequentialAgent`, `before_tool_callback`/`after_tool_callback`, `ModelArmorInspector`, FastAPI auth).
+- **Live HTTP & Cross-Service**: `verify-api.mjs` passes (`100%` auth & MCP checks); live `Next.js :3005 <-> FastAPI ADK :8001 <-> /api/internal/mcp` verified end-to-end (`AGENTS=4, TOOLS=5`).
+- **Playwright Edge E2E (`scripts/verify-browser.mjs`)**: Verified `1440×900` desktop & `390×844` mobile (`0` overflow, `0` errors), Research Evidence Panel, `Execution Mode -> adk_multi_agent`, and `[data-testid="agent-observatory"]` MCP traces.

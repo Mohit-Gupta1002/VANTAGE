@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type {
   DataFreshness,
+  DocumentChunk,
   IngestionRunSummary,
   IntelligenceSignal,
   Opportunity,
@@ -24,6 +25,8 @@ interface JsonDatabaseShape {
   ingestionRuns: IngestionRunSummary[];
   savedOpportunities: UserOpportunityRecord[];
   userProfile: UserProfile | null;
+  chunks?: DocumentChunk[];
+  embeddingCache?: Record<string, number[]>;
 }
 
 const EMPTY_DB: JsonDatabaseShape = {
@@ -33,6 +36,8 @@ const EMPTY_DB: JsonDatabaseShape = {
   ingestionRuns: [],
   savedOpportunities: [],
   userProfile: null,
+  chunks: [],
+  embeddingCache: {},
 };
 
 /**
@@ -59,6 +64,8 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
         ingestionRuns: parsed.ingestionRuns ?? [],
         savedOpportunities: parsed.savedOpportunities ?? [],
         userProfile: parsed.userProfile ?? null,
+        chunks: parsed.chunks ?? [],
+        embeddingCache: parsed.embeddingCache ?? {},
       };
     } catch {
       return structuredClone(EMPTY_DB);
@@ -245,6 +252,46 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
     return this.withWriteLock((db) => {
       db.userProfile = profile;
       return profile;
+    });
+  }
+
+  public async getChunks(
+    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean } = {}
+  ): Promise<DocumentChunk[]> {
+    const { docKind, includeExpired = true } = options;
+    const db = await this.readDb();
+    return (db.chunks ?? []).filter((c) => {
+      if (docKind && c.docKind !== docKind) return false;
+      if (!includeExpired && c.metadata.isExpired) return false;
+      return true;
+    });
+  }
+
+  public async upsertChunks(chunks: DocumentChunk[]): Promise<number> {
+    if (chunks.length === 0) return 0;
+    return this.withWriteLock((db) => {
+      const existing = new Map((db.chunks ?? []).map((c) => [c.chunkId, c]));
+      for (const chunk of chunks) {
+        existing.set(chunk.chunkId, chunk);
+      }
+      db.chunks = Array.from(existing.values());
+      return chunks.length;
+    });
+  }
+
+  public async getCachedEmbedding(modelId: string, contentHash: string): Promise<number[] | null> {
+    const db = await this.readDb();
+    return db.embeddingCache?.[`${modelId}::${contentHash}`] ?? null;
+  }
+
+  public async setCachedEmbedding(
+    modelId: string,
+    contentHash: string,
+    vector: number[]
+  ): Promise<void> {
+    await this.withWriteLock((db) => {
+      if (!db.embeddingCache) db.embeddingCache = {};
+      db.embeddingCache[`${modelId}::${contentHash}`] = vector;
     });
   }
 

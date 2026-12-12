@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   DataFreshness,
+  DocumentChunk,
   IngestionRunSummary,
   IntelligenceSignal,
   Opportunity,
@@ -138,6 +139,29 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
         id TEXT PRIMARY KEY,
         updated_at TEXT NOT NULL,
         payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS document_chunks (
+        chunk_id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        doc_kind TEXT NOT NULL,
+        section TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        is_expired INTEGER NOT NULL DEFAULT 0,
+        embedding_model TEXT,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_chunks_doc ON document_chunks(doc_id);
+      CREATE INDEX IF NOT EXISTS idx_chunks_kind ON document_chunks(doc_kind, is_expired);
+
+      CREATE TABLE IF NOT EXISTS embedding_cache (
+        cache_key TEXT PRIMARY KEY,
+        model_id TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        vector_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     `);
   }
@@ -552,6 +576,90 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
       )
       .run(profile.id, new Date().toISOString(), JSON.stringify(profile));
     return profile;
+  }
+
+  public async getChunks(
+    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean } = {}
+  ): Promise<DocumentChunk[]> {
+    const { docKind, includeExpired = true } = options;
+    let sql = "SELECT payload_json FROM document_chunks";
+    const params: Array<string | number> = [];
+    const clauses: string[] = [];
+
+    if (docKind) {
+      clauses.push("doc_kind = ?");
+      params.push(docKind);
+    }
+    if (!includeExpired) {
+      clauses.push("is_expired = 0");
+    }
+    if (clauses.length > 0) {
+      sql += ` WHERE ${clauses.join(" AND ")}`;
+    }
+
+    const rows = this.db.prepare(sql).all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as DocumentChunk);
+  }
+
+  public async upsertChunks(chunks: DocumentChunk[]): Promise<number> {
+    if (chunks.length === 0) return 0;
+    const stmt = this.db.prepare(`
+      INSERT INTO document_chunks (
+        chunk_id, doc_id, doc_kind, section, content_hash,
+        is_expired, embedding_model, updated_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(chunk_id) DO UPDATE SET
+        content_hash = excluded.content_hash,
+        is_expired = excluded.is_expired,
+        embedding_model = excluded.embedding_model,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json
+    `);
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const chunk of chunks) {
+        stmt.run(
+          chunk.chunkId,
+          chunk.docId,
+          chunk.docKind,
+          chunk.section,
+          chunk.contentHash,
+          chunk.metadata.isExpired ? 1 : 0,
+          chunk.embeddingModel ?? null,
+          chunk.updatedAt,
+          JSON.stringify(chunk)
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return chunks.length;
+  }
+
+  public async getCachedEmbedding(modelId: string, contentHash: string): Promise<number[] | null> {
+    const cacheKey = `${modelId}::${contentHash}`;
+    const row = this.db
+      .prepare("SELECT vector_json FROM embedding_cache WHERE cache_key = ?")
+      .get(cacheKey);
+    if (!row) return null;
+    return JSON.parse(String(row.vector_json)) as number[];
+  }
+
+  public async setCachedEmbedding(
+    modelId: string,
+    contentHash: string,
+    vector: number[]
+  ): Promise<void> {
+    const cacheKey = `${modelId}::${contentHash}`;
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO embedding_cache (cache_key, model_id, content_hash, vector_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(cacheKey, modelId, contentHash, JSON.stringify(vector), new Date().toISOString());
   }
 
   public async getStats(): Promise<StorageStats> {

@@ -1,5 +1,6 @@
 import type {
   DataFreshness,
+  DocumentChunk,
   IngestionRunSummary,
   IntelligenceSignal,
   Opportunity,
@@ -56,6 +57,12 @@ export interface IntelligenceStore {
   upsertSavedOpportunity(record: UserOpportunityRecord): Promise<UserOpportunityRecord>;
   getUserProfile(): Promise<UserProfile | null>;
   saveUserProfile(profile: UserProfile): Promise<UserProfile>;
+
+  // Chunks & Embeddings (Phase 2)
+  getChunks(options?: { docKind?: "opportunity" | "signal"; includeExpired?: boolean }): Promise<DocumentChunk[]>;
+  upsertChunks(chunks: DocumentChunk[]): Promise<number>;
+  getCachedEmbedding(modelId: string, contentHash: string): Promise<number[] | null>;
+  setCachedEmbedding(modelId: string, contentHash: string, vector: number[]): Promise<void>;
 
   // Diagnostics
   getStats(): Promise<StorageStats>;

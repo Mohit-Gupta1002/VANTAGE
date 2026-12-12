@@ -299,8 +299,38 @@ export interface UserOpportunityRecord {
   updatedAt: string;
 }
 
+export type RetrievalMode = "bm25" | "semantic" | "hybrid_rrf" | "hybrid_reranked";
+
+export interface DocumentChunk {
+  chunkId: string;
+  docId: string;
+  docKind: "opportunity" | "signal";
+  section: "overview" | "evidence" | "eligibility" | "action";
+  text: string;
+  contentHash: string;
+  tokenCount: number;
+  metadata: {
+    title: string;
+    organization: string;
+    category: string;
+    domains: DomainType[];
+    geography: string;
+    remoteAvailability: RemoteAvailability;
+    deadline: string | null;
+    isExpired: boolean;
+    freshnessStatus: DataFreshness;
+    sourceName: string;
+    sourceUrl: string;
+  };
+  embeddingModel?: string;
+  embedding?: number[];
+  updatedAt: string;
+}
+
 export interface ResearchEvidenceExcerpt {
   id: string;
+  chunkId?: string;
+  section?: DocumentChunk["section"];
   kind: "opportunity" | "signal";
   title: string;
   url: string;
@@ -309,6 +339,45 @@ export interface ResearchEvidenceExcerpt {
   freshness: DataFreshness;
   relevanceScore: number;
   deadline?: string | null;
+}
+
+export interface ResearchClaim {
+  text: string;
+  citedChunkIds: string[];
+  citations: Array<{
+    chunkId: string;
+    title: string;
+    url: string;
+    sourceName: string;
+    excerpt: string;
+  }>;
+  verified: boolean;
+}
+
+export interface RetrievalTraceStage {
+  stage: string;
+  durationMs: number;
+  candidateCount: number;
+  notes: string;
+}
+
+export interface ResearchExecutionTrace {
+  retrievalMode: RetrievalMode;
+  embeddingProvider: "gemini" | "local_semantic_hash" | "none";
+  synthesisMode: "gemini_rag" | "extractive_fallback" | "abstained";
+  fallbackDisclosure?: string;
+  totalLatencyMs: number;
+  cacheStats: {
+    hits: number;
+    misses: number;
+  };
+  costEstimate: {
+    embeddingTokens: number;
+    llmInputTokens: number;
+    llmOutputTokens: number;
+    estimatedUsd: number;
+  };
+  stages: RetrievalTraceStage[];
 }
 
 export interface ResearchReport {
@@ -329,9 +398,11 @@ export interface ResearchReport {
     relevanceScore: number;
     opportunityScore: number;
   }>;
+  claims?: ResearchClaim[];
   evidenceExcerpts?: ResearchEvidenceExcerpt[];
   evidenceStatus?: "grounded" | "partial" | "insufficient";
-  retrievalMode?: "live_bm25" | "mixed_live_demo" | "insufficient_evidence";
+  retrievalMode?: "live_bm25" | "mixed_live_demo" | "insufficient_evidence" | RetrievalMode;
+  executionTrace?: ResearchExecutionTrace;
   missingEvidenceNote?: string;
   crossDomainConnections: string[];
   scenarios: string[];

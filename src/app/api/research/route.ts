@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { executeResearchQuery } from "@/lib/research";
 import { checkRateLimit, getClientIdentifier } from "@/lib/security/auth";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
-import type { DomainType, OpportunityCategory, RemoteAvailability } from "@/types";
+import type { DomainType, OpportunityCategory, RemoteAvailability, RetrievalMode } from "@/types";
+
+const ALLOWED_RETRIEVAL_MODES = new Set<RetrievalMode>([
+  "bm25",
+  "semantic",
+  "hybrid_rrf",
+  "hybrid_reranked",
+]);
 
 interface ResearchRequestBody {
   query?: string;
@@ -13,6 +20,8 @@ interface ResearchRequestBody {
   includeExpired?: boolean;
   includeDemoFallback?: boolean;
   deepSynthesize?: boolean;
+  retrievalMode?: RetrievalMode;
+  enableGemini?: boolean;
 }
 
 export async function POST(request: NextRequest) {
@@ -36,6 +45,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const retrievalMode: RetrievalMode =
+      body?.retrievalMode && ALLOWED_RETRIEVAL_MODES.has(body.retrievalMode)
+        ? body.retrievalMode
+        : "hybrid_reranked";
+
     const report = await executeResearchQuery({
       query,
       domain: body?.domain,
@@ -45,6 +59,8 @@ export async function POST(request: NextRequest) {
       includeExpired: Boolean(body?.includeExpired),
       includeDemoFallback: body?.includeDemoFallback ?? true,
       deepSynthesize: Boolean(body?.deepSynthesize),
+      retrievalMode,
+      enableGemini: body?.enableGemini ?? true,
     });
 
     return NextResponse.json({ report });

@@ -6,6 +6,7 @@ import type {
   SourceHealthRecord,
 } from "../../types/index";
 import { logEvent } from "../logging/logger";
+import { CachedEmbeddingService, ensureChunksIndexed } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
 import { SOURCE_REGISTRY } from "./registry";
 import {
@@ -211,6 +212,29 @@ export async function runIngestionPipeline(
   await Promise.all([worker(), worker(), worker()]);
 
   const expiredMarked = await store.markExpiredOpportunities(new Date().toISOString());
+
+  // Phase 2: Incrementally chunk & embed persisted records for vector/hybrid RAG
+  let newlyIndexedChunks = 0;
+  try {
+    const [allOpps, allSignals] = await Promise.all([
+      store.getOpportunities({ includeExpired: true }),
+      store.getSignals(),
+    ]);
+    const embeddingService = new CachedEmbeddingService(store);
+    const indexOutcome = await ensureChunksIndexed(
+      allOpps,
+      allSignals,
+      store,
+      embeddingService
+    );
+    newlyIndexedChunks = indexOutcome.newlyIndexedCount;
+  } catch (err) {
+    logEvent("warn", "post_ingestion_chunk_indexing_failed", {
+      runId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
   const completedAt = new Date().toISOString();
 
   const summary: IngestionRunSummary = {
@@ -241,6 +265,7 @@ export async function runIngestionPipeline(
     newOpportunities: totalNewOpps,
     newSignals: totalNewSignals,
     expiredMarked,
+    newlyIndexedChunks,
   });
 
   return summary;

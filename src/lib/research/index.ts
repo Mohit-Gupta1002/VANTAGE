@@ -1,5 +1,6 @@
 import type {
   DataFreshness,
+  DocumentChunk,
   DomainType,
   FutureScenario,
   IntelligenceSignal,
@@ -7,7 +8,10 @@ import type {
   OpportunityCategory,
   RemoteAvailability,
   ResearchEvidenceExcerpt,
+  ResearchExecutionTrace,
   ResearchReport,
+  RetrievalMode,
+  RetrievalTraceStage,
 } from "../../types/index";
 import {
   RAW_FUTURE_SCENARIOS,
@@ -15,6 +19,17 @@ import {
   RAW_SIGNALS,
   SEED_OPPORTUNITIES,
 } from "../data/seed";
+import {
+  CachedEmbeddingService,
+  chunkOpportunity,
+  chunkSignal,
+  ensureChunksIndexed,
+  fuseWithRRF,
+  rerankCandidates,
+  searchVectorChunks,
+  synthesizeGroundedClaims,
+  type GroundedChunkInput,
+} from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
 import { BM25Ranker } from "./bm25";
 import { analyzeDomainIntersection } from "./intersections";
@@ -29,7 +44,13 @@ export interface ResearchQueryParams {
   includeExpired?: boolean;
   includeDemoFallback?: boolean;
   deepSynthesize?: boolean;
+  retrievalMode?: RetrievalMode;
+  enableGemini?: boolean;
+  minVectorSimilarity?: number;
+  limit?: number;
   store?: IntelligenceStore;
+  opportunitiesOverride?: Opportunity[];
+  signalsOverride?: IntelligenceSignal[];
 }
 
 function matchesOppFilters(opp: Opportunity, filter: RetrievalFilter): boolean {
@@ -135,26 +156,36 @@ export class LexicalBM25Retriever implements IntelligenceRetriever {
 }
 
 /**
- * Evidence-grounded intelligence query engine.
- * Retrieves from persisted live/cached opportunities & signals via BM25 ranking.
+ * Evidence-grounded intelligence query engine (Phase 2 Hybrid RAG).
+ * Supports lexical BM25, vector semantic search, Reciprocal Rank Fusion (RRF),
+ * deterministic multi-signal reranking, and verified claim-level synthesis.
  * Never invents fallback matches or presents predefined scenarios as live AI research.
  */
 export async function executeResearchQuery(
   params: ResearchQueryParams
 ): Promise<ResearchReport> {
+  const totalStartMs = performance.now();
+  const stages: RetrievalTraceStage[] = [];
   const store = params.store ?? getIntelligenceStore();
   const cleanQuery = params.query.trim();
+  const limit = Math.max(1, Math.min(20, params.limit ?? 6));
+  const requestedMode: RetrievalMode = params.retrievalMode ?? "hybrid_reranked";
+  const minVectorSimilarity = params.minVectorSimilarity ?? 0.38;
+
   const filter: RetrievalFilter = {
     domain: params.domain,
     category: params.category,
     geography: params.geography,
     remoteAvailability: params.remoteAvailability,
     includeExpired: params.includeExpired ?? false,
-    limit: 6,
+    limit,
   };
 
-  const persistedOpps = await store.getOpportunities({ includeExpired: filter.includeExpired });
-  const persistedSignals = await store.getSignals();
+  const tLoadStart = performance.now();
+  const persistedOpps =
+    params.opportunitiesOverride ??
+    (await store.getOpportunities({ includeExpired: filter.includeExpired }));
+  const persistedSignals = params.signalsOverride ?? (await store.getSignals());
 
   const hasLiveCorpus = persistedOpps.length > 0 || persistedSignals.length > 0;
   const useDemoFallback = Boolean(params.includeDemoFallback) && !hasLiveCorpus;
@@ -170,11 +201,253 @@ export async function executeResearchQuery(
     ? RAW_SIGNALS
     : [];
 
-  const retriever = new LexicalBM25Retriever(oppCorpus, sigCorpus);
-  const [oppHits, sigHits] = await Promise.all([
-    retriever.retrieveOpportunities(cleanQuery, filter),
-    retriever.retrieveSignals(cleanQuery, filter),
-  ]);
+  const filteredOpps = oppCorpus.filter((o) => matchesOppFilters(o, filter));
+  const filteredSigs = sigCorpus.filter((s) => matchesSignalFilters(s, filter));
+  stages.push({
+    stage: "corpus_load",
+    durationMs: Number((performance.now() - tLoadStart).toFixed(2)),
+    candidateCount: filteredOpps.length + filteredSigs.length,
+    notes: hasLiveCorpus
+      ? `Loaded ${filteredOpps.length} filtered opportunities and ${filteredSigs.length} signals.`
+      : useDemoFallback
+      ? "Live corpus empty; loaded demonstration records with explicit DEMO attribution."
+      : "Live corpus empty; demo fallback disabled.",
+  });
+
+  const oppById = new Map(filteredOpps.map((o) => [o.id, o]));
+  const sigById = new Map(filteredSigs.map((s) => [s.id, s]));
+  const bestChunkByDocId = new Map<string, DocumentChunk>();
+
+  let embeddingProvider: ResearchExecutionTrace["embeddingProvider"] = "none";
+  let cacheHits = 0;
+  let cacheMisses = 0;
+  let embeddingTokens = 0;
+  let embeddingUsd = 0;
+  const disclosures = new Set<string>();
+
+  // 1. Lexical BM25 Retrieval
+  const candidatePoolSize = Math.max(limit * 2, 12);
+  let bm25OppHits: Array<RetrievedItem<Opportunity>> = [];
+  let bm25SigHits: Array<RetrievedItem<IntelligenceSignal>> = [];
+
+  if (requestedMode !== "semantic") {
+    const tBm25Start = performance.now();
+    const retriever = new LexicalBM25Retriever(filteredOpps, filteredSigs);
+    [bm25OppHits, bm25SigHits] = await Promise.all([
+      retriever.retrieveOpportunities(cleanQuery, { ...filter, limit: candidatePoolSize }),
+      retriever.retrieveSignals(cleanQuery, { ...filter, limit: candidatePoolSize }),
+    ]);
+    stages.push({
+      stage: "bm25_lexical",
+      durationMs: Number((performance.now() - tBm25Start).toFixed(2)),
+      candidateCount: bm25OppHits.length + bm25SigHits.length,
+      notes: `BM25 field-weighted search matched ${bm25OppHits.length} opportunities and ${bm25SigHits.length} signals.`,
+    });
+  }
+
+  // 2. Vector Semantic Retrieval over Persisted Metadata-Aware Chunks
+  const vectorOppHits: Array<{ id: string; item: Opportunity; score: number; chunk: DocumentChunk }> = [];
+  const vectorSigHits: Array<{ id: string; item: IntelligenceSignal; score: number; chunk: DocumentChunk }> = [];
+
+  if (requestedMode !== "bm25") {
+    const tVecStart = performance.now();
+    const embeddingService = new CachedEmbeddingService(store);
+    const indexed = await ensureChunksIndexed(filteredOpps, filteredSigs, store, embeddingService);
+    embeddingProvider = indexed.providerKind;
+    cacheHits += indexed.cacheHits;
+    cacheMisses += indexed.cacheMisses;
+    embeddingTokens += indexed.embeddingTokens;
+    embeddingUsd += indexed.estimatedUsd;
+    if (indexed.fallbackDisclosure) disclosures.add(indexed.fallbackDisclosure);
+
+    if (indexed.chunks.length > 0 && cleanQuery.length > 0) {
+      const qEmb = await embeddingService.embedWithCache([cleanQuery]);
+      embeddingProvider = qEmb.providerKind;
+      cacheHits += qEmb.cacheHits;
+      cacheMisses += qEmb.cacheMisses;
+      embeddingTokens += qEmb.tokensProcessed;
+      embeddingUsd += qEmb.estimatedUsd;
+      if (qEmb.fallbackDisclosure) disclosures.add(qEmb.fallbackDisclosure);
+
+      const queryVector = qEmb.vectors[0] ?? [];
+      const rawVecOpps = searchVectorChunks(
+        queryVector,
+        indexed.chunks,
+        filter,
+        "opportunity",
+        candidatePoolSize,
+        minVectorSimilarity
+      );
+      const rawVecSigs = searchVectorChunks(
+        queryVector,
+        indexed.chunks,
+        filter,
+        "signal",
+        candidatePoolSize,
+        minVectorSimilarity
+      );
+
+      for (const hit of rawVecOpps) {
+        const opp = oppById.get(hit.chunk.docId);
+        if (opp) {
+          vectorOppHits.push({ id: opp.id, item: opp, score: hit.score, chunk: hit.chunk });
+          bestChunkByDocId.set(opp.id, hit.chunk);
+        }
+      }
+      for (const hit of rawVecSigs) {
+        const sig = sigById.get(hit.chunk.docId);
+        if (sig) {
+          vectorSigHits.push({ id: sig.id, item: sig, score: hit.score, chunk: hit.chunk });
+          bestChunkByDocId.set(sig.id, hit.chunk);
+        }
+      }
+    }
+
+    stages.push({
+      stage: "vector_semantic",
+      durationMs: Number((performance.now() - tVecStart).toFixed(2)),
+      candidateCount: vectorOppHits.length + vectorSigHits.length,
+      notes: `Searched ${indexed.chunks.length} chunks (${embeddingProvider}); cache=${cacheHits} hits/${cacheMisses} misses.`,
+    });
+  }
+
+  // 3. Selection / Reciprocal Rank Fusion / Reranking
+  let oppHits: Array<RetrievedItem<Opportunity>> = [];
+  let sigHits: Array<RetrievedItem<IntelligenceSignal>> = [];
+
+  if (requestedMode === "bm25") {
+    oppHits = bm25OppHits.slice(0, limit);
+    sigHits = bm25SigHits.slice(0, limit);
+  } else if (requestedMode === "semantic") {
+    oppHits = vectorOppHits.slice(0, limit).map((v) => ({
+      item: v.item,
+      score: v.score,
+      matchedTerms: [],
+      retrievalMethod: "semantic_vector",
+    }));
+    sigHits = vectorSigHits.slice(0, limit).map((v) => ({
+      item: v.item,
+      score: v.score,
+      matchedTerms: [],
+      retrievalMethod: "semantic_vector",
+    }));
+  } else {
+    const tFuseStart = performance.now();
+    const fusedOpps = fuseWithRRF(
+      bm25OppHits.map((h) => ({ id: h.item.id, item: h.item, score: h.score, matchedTerms: h.matchedTerms })),
+      vectorOppHits,
+      60
+    );
+    const fusedSigs = fuseWithRRF(
+      bm25SigHits.map((h) => ({ id: h.item.id, item: h.item, score: h.score, matchedTerms: h.matchedTerms })),
+      vectorSigHits,
+      60
+    );
+    stages.push({
+      stage: "fusion_rrf",
+      durationMs: Number((performance.now() - tFuseStart).toFixed(2)),
+      candidateCount: fusedOpps.length + fusedSigs.length,
+      notes: `Reciprocal Rank Fusion (k=60) merged ${fusedOpps.length} opportunities and ${fusedSigs.length} signals.`,
+    });
+
+    if (requestedMode === "hybrid_reranked") {
+      const tRerankStart = performance.now();
+      const rerankedOpps = rerankCandidates(
+        cleanQuery,
+        fusedOpps,
+        (opp) => ({
+          title: `${opp.title} ${opp.organization ?? ""}`,
+          geography: opp.geography,
+          category: opp.category,
+          tags: [...opp.domains, ...(opp.domainTags ?? []), opp.remoteAvailability ?? ""],
+          isExpired: Boolean(opp.isExpired),
+          evidenceQuality: opp.scores.evidenceQuality,
+        }),
+        limit
+      );
+      const rerankedSigs = rerankCandidates(
+        cleanQuery,
+        fusedSigs,
+        (sig) => ({
+          title: sig.title,
+          geography: sig.geography,
+          category: sig.signalType,
+          tags: [sig.domain, ...sig.tags],
+          isExpired: false,
+          evidenceQuality: sig.evidenceQuality ?? 75,
+        }),
+        limit
+      );
+
+      const topRerank = rerankedOpps[0]?.finalScore ?? 0;
+      const filteredRerankedOpps = rerankedOpps.filter((c, idx) => {
+        if (idx === 0) return true;
+        if (c.bm25Rank !== null && c.vectorRank !== null) {
+          return c.finalScore >= topRerank * 0.45;
+        }
+        if (c.bm25Rank !== null) {
+          return c.bm25Score >= 0.9 && c.finalScore >= topRerank * 0.50;
+        }
+        return c.vectorRank !== null && c.vectorRank <= 3 && c.vectorScore >= minVectorSimilarity;
+      });
+      const topSigRerank = rerankedSigs[0]?.finalScore ?? 0;
+      const filteredRerankedSigs = rerankedSigs.filter((c, idx) => {
+        if (idx === 0) return true;
+        if (c.bm25Rank !== null && c.vectorRank !== null) {
+          return c.finalScore >= topSigRerank * 0.45;
+        }
+        if (c.bm25Rank !== null) {
+          return c.bm25Score >= 0.9 && c.finalScore >= topSigRerank * 0.50;
+        }
+        return c.vectorRank !== null && c.vectorRank <= 3 && c.vectorScore >= minVectorSimilarity;
+      });
+
+      oppHits = filteredRerankedOpps.map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.finalScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "hybrid_reranked",
+        };
+      });
+      sigHits = filteredRerankedSigs.map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.finalScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "hybrid_reranked",
+        };
+      });
+
+      stages.push({
+        stage: "reranking",
+        durationMs: Number((performance.now() - tRerankStart).toFixed(2)),
+        candidateCount: oppHits.length + sigHits.length,
+        notes: "Applied deterministic title/metadata coverage, consensus, freshness, and quality reranking.",
+      });
+    } else {
+      oppHits = fusedOpps.slice(0, limit).map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.rrfScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "hybrid_rrf",
+        };
+      });
+      sigHits = fusedSigs.slice(0, limit).map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.rrfScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "hybrid_rrf",
+        };
+      });
+    }
+  }
 
   // Historical precedents (explicitly labeled as historical context, not live search)
   const historyRanker = new BM25Ranker(
@@ -205,9 +478,9 @@ export async function executeResearchQuery(
 
   for (const hit of oppHits) {
     const opp = hit.item;
+    const matchedChunk = bestChunkByDocId.get(opp.id) ?? chunkOpportunity(opp)[0];
     const url = opp.originalSourceUrl ?? opp.evidence.supportingSources[0]?.url ?? "";
-    const excerpt =
-      opp.evidenceExcerpts?.[0] ?? opp.summary.slice(0, 260);
+    const excerpt = opp.evidenceExcerpts?.[0] ?? opp.summary.slice(0, 260);
     if (url) {
       sourceMap.set(url, {
         title: `${opp.sourceName ?? opp.organization ?? "Source"}: ${opp.title}`,
@@ -216,6 +489,8 @@ export async function executeResearchQuery(
     }
     evidenceExcerpts.push({
       id: opp.id,
+      chunkId: matchedChunk?.chunkId,
+      section: matchedChunk?.section ?? "overview",
       kind: "opportunity",
       title: opp.title,
       url,
@@ -229,6 +504,7 @@ export async function executeResearchQuery(
 
   for (const hit of sigHits) {
     const sig = hit.item;
+    const matchedChunk = bestChunkByDocId.get(sig.id) ?? chunkSignal(sig)[0];
     if (sig.sourceUrl) {
       sourceMap.set(sig.sourceUrl, {
         title: `${sig.sourceName}: ${sig.title}`,
@@ -237,6 +513,8 @@ export async function executeResearchQuery(
     }
     evidenceExcerpts.push({
       id: sig.id,
+      chunkId: matchedChunk?.chunkId,
+      section: matchedChunk?.section ?? "overview",
       kind: "signal",
       title: sig.title,
       url: sig.sourceUrl,
@@ -246,6 +524,33 @@ export async function executeResearchQuery(
       relevanceScore: hit.score,
     });
   }
+
+  // 4. Evidence-Grounded Claim Synthesis (with deterministic extractive fallback)
+  const tSynthStart = performance.now();
+  const groundedInputs: GroundedChunkInput[] = evidenceExcerpts.slice(0, 6).map((ex) => ({
+    chunkId: ex.chunkId ?? `${ex.id}#overview`,
+    docId: ex.id,
+    title: ex.title,
+    sourceName: ex.sourceName,
+    url: ex.url,
+    excerpt: ex.excerpt,
+  }));
+
+  const synthResult = await synthesizeGroundedClaims(cleanQuery, groundedInputs, {
+    enableGemini: params.enableGemini ?? true,
+  });
+  if (synthResult.fallbackDisclosure) {
+    disclosures.add(synthResult.fallbackDisclosure);
+  }
+  stages.push({
+    stage: "grounded_synthesis",
+    durationMs: Number((performance.now() - tSynthStart).toFixed(2)),
+    candidateCount: synthResult.claims.length,
+    notes:
+      synthResult.synthesisMode === "abstained"
+        ? "Abstained from generating claims due to insufficient evidence."
+        : `Synthesized ${synthResult.claims.length} verified claim(s) via ${synthResult.synthesisMode}.`,
+  });
 
   const matchedOpportunities = oppHits.map((hit) => ({
     id: hit.item.id,
@@ -266,7 +571,7 @@ export async function executeResearchQuery(
 
   // Determine evidence status transparently without fabricating fallback results
   let evidenceStatus: ResearchReport["evidenceStatus"] = "insufficient";
-  let retrievalMode: ResearchReport["retrievalMode"] = "insufficient_evidence";
+  let retrievalModeLabel: ResearchReport["retrievalMode"] = "insufficient_evidence";
   let confidence: ResearchReport["confidence"] = "Insufficient";
   let missingEvidenceNote: string | undefined;
 
@@ -277,17 +582,17 @@ export async function executeResearchQuery(
     missingEvidenceNote = `No ingested opportunities or signals matched "${cleanQuery}" above the relevance threshold. Try broader keywords, remove domain/geography filters, or sync additional sources.`;
   } else if (totalMatches >= 3 && oppHits.length >= 1) {
     evidenceStatus = "grounded";
-    retrievalMode = hasLiveCorpus ? "live_bm25" : "mixed_live_demo";
+    retrievalModeLabel = requestedMode;
     confidence = oppHits.length >= 2 || sigHits.length >= 2 ? "High" : "Medium";
   } else {
     evidenceStatus = "partial";
-    retrievalMode = hasLiveCorpus ? "live_bm25" : "mixed_live_demo";
+    retrievalModeLabel = requestedMode;
     confidence = "Low";
     missingEvidenceNote =
       "Partial evidence retrieved (fewer than 3 matching records). Verify gaps directly at source URLs before acting.";
   }
 
-  // Only attach cross-domain heuristic when requested or grounded; clearly labeled
+  // Only attach cross-domain heuristic when grounded; clearly labeled
   const domainA: DomainType =
     params.domain && params.domain !== "All" ? params.domain : "Artificial Intelligence";
   const domainB: DomainType =
@@ -310,7 +615,7 @@ export async function executeResearchQuery(
   const scenarios =
     totalMatches > 0
       ? [
-          `Grounded retrieval returned ${oppHits.length} relevant opportunity record(s) and ${sigHits.length} signal(s) via BM25 lexical ranking.`,
+          `Retrieved ${oppHits.length} opportunity record(s) and ${sigHits.length} signal(s) via ${requestedMode} retrieval.`,
           ...(oppHits[0]?.item.deadline
             ? [`Nearest tracked deadline: ${oppHits[0].item.deadline} (${oppHits[0].item.title}).`]
             : ["No fixed closing deadline detected among top retrieved matches."]),
@@ -318,6 +623,26 @@ export async function executeResearchQuery(
       : [
           "No scenario projections generated: insufficient retrieved evidence for this query.",
         ];
+
+  const executionTrace: ResearchExecutionTrace = {
+    retrievalMode: requestedMode,
+    embeddingProvider,
+    synthesisMode: synthResult.synthesisMode,
+    fallbackDisclosure:
+      disclosures.size > 0 ? Array.from(disclosures).join(" ") : undefined,
+    totalLatencyMs: Number((performance.now() - totalStartMs).toFixed(2)),
+    cacheStats: {
+      hits: cacheHits,
+      misses: cacheMisses,
+    },
+    costEstimate: {
+      embeddingTokens,
+      llmInputTokens: synthResult.llmInputTokens,
+      llmOutputTokens: synthResult.llmOutputTokens,
+      estimatedUsd: Number((embeddingUsd + synthResult.estimatedUsd).toFixed(8)),
+    },
+    stages,
+  };
 
   return {
     id: `rep-${Date.now()}`,
@@ -327,16 +652,18 @@ export async function executeResearchQuery(
     historicalContext: histContext,
     currentSignals,
     matchedOpportunities,
+    claims: synthResult.claims,
     evidenceExcerpts,
     evidenceStatus,
-    retrievalMode,
+    retrievalMode: retrievalModeLabel,
+    executionTrace,
     missingEvidenceNote,
     crossDomainConnections,
     scenarios,
     sources: Array.from(sourceMap.values()),
     generatedAt: new Date().toISOString(),
     confidence,
-    isDemo: !hasLiveCorpus,
+    isDemo: !hasLiveCorpus && useDemoFallback,
   };
 }
 

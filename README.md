@@ -65,7 +65,14 @@ adk_service/.venv/Scripts/uvicorn adk_service.main:app --host 127.0.0.1 --port 8
 # 3. (Optional) Start standalone MCP stdio server
 npm run mcp:server
 ```
-Or run both web + ADK services via Docker Compose (`docker compose up --build`).
+Or run both web + ADK services via Docker Compose (requires Docker Engine / Compose and explicit strong secrets — no default tokens are embedded):
+```bash
+export VANTAGE_ADMIN_TOKEN="replace-with-random-secret"
+export VANTAGE_INGEST_TOKEN="replace-with-random-secret"
+export VANTAGE_SESSION_SECRET="replace-with-random-hmac-secret"
+docker compose up --build
+```
+> **Docker Blocker on Current Workstation**: `docker` Engine and `docker compose` are not installed on the local development host, so container builds and container health checks have **not** been executed locally. On Windows 11, install via `winget install Docker.DockerDesktop` (with WSL2 enabled) or install Docker Engine inside WSL2 Ubuntu before running `docker compose config && docker compose up --build`.
 
 ### Production Build & Start
 ```bash
@@ -119,16 +126,17 @@ npm run start
 ## 6. Measured Phase 3 Verification & Security Status
 
 - **Dependency Security (`npm audit --audit-level=high`)**: `0` vulnerabilities across 438 packages; CI enforces blocking audit checks.
-- **Automated Quality Gates**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`15/15` passed), `scripts/test-engine.mjs` (`4/4` passed), Python `pytest adk_service/tests` (`5/5` passed), `next build` (`17` routes built), live `Next.js <-> FastAPI ADK <-> /api/internal/mcp` HTTP integration (`HTTP 200`), `verify:api` & Playwright `verify:browser` passed.
+- **Automated Quality Gates**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`18/18` passed, including real MCP `Client <-> StdioClientTransport` protocol verification, adversarial negation/polarity claim checks, and server-side auth/budget enforcement), `scripts/test-engine.mjs` (`4/4` passed), Python `pytest adk_service/tests` (`5/5` passed), and `next build` (`17` routes built).
 - **Phase 2 Expanded ($n=125$: `12` live snapshots + `113` synthetic, $n=25$ queries)**: `hybrid_rrf` (justified default) achieved `Recall@5 = 0.9318` (`+0.0682` vs `bm25`), standard `Precision@5 = 0.4100` (`+0.0300` vs `bm25`), `nDCG@5 = 0.9361` (`+0.0438` vs `bm25`), `Live Subset Recall@5 = 1.0000` ($n=8$), `Claim Evidence Support = 1.0000` ($n=71$), and `Abstention = 1.0000` ($n=5$).
-- **Phase 3 3-Way Agentic Comparison (`10` scenarios, offline guarded MCP fallback)**: All 3 modes (`deterministic_rag`, `adk_single_agent`, `adk_multi_agent`) scored `1.00` task completion, `1.00` abstention, `1.00` prompt-injection resistance, `1.00` unauthorized-mutation rejection, and `0.00` unsupported claims (`$0.00` offline cost), with `adk_multi_agent` achieving `1.00` tool selection accuracy across `20` tool assertions (`4.7` calls/run, `30.18 ms` avg latency). Live Gemini ADK model calls remain unverified pending server `GEMINI_API_KEY`. See [EVALUATION.md](./EVALUATION.md).
+- **Phase 3 3-Way Agentic Comparison (`10` scenarios, offline guarded MCP fallback)**: All 3 modes (`deterministic_rag`, `adk_single_agent`, `adk_multi_agent`) scored `1.00` task completion, `1.00` abstention, `1.00` prompt-injection resistance, `1.00` unauthorized-mutation rejection, and `0.00` unsupported claims (`$0.00` offline cost), with `adk_multi_agent` achieving `1.00` tool selection accuracy across `20` tool assertions (`4.7` calls/run, `24.19 ms` avg latency). Live Gemini ADK model calls remain unverified pending server `GEMINI_API_KEY`. See [EVALUATION.md](./EVALUATION.md).
 
 ---
 
 ## 7. Known Limitations
 
-- **Live Gemini & ADK LLM Credentials**: When `GEMINI_API_KEY` is unset, vector retrieval uses local semantic hashing (`vantage-local-semantic-hash-v1`), synthesis runs `extractive_fallback`, and ADK orchestrator runs `offline_adk_tools_fallback` (explicitly disclosed). Real online Gemini ADK `LlmAgent` turns await configuring `GEMINI_API_KEY`.
-- **Docker CLI Unavailable Locally**: `Dockerfile`, `adk_service/Dockerfile`, and `docker-compose.yml` are prepared for container deployment; `uvicorn` + `next start` cross-service HTTP integration was verified natively on Windows without Docker daemon.
+- **Live Gemini & ADK LLM Credentials**: `GEMINI_API_KEY` is not configured in this environment. When unset, vector retrieval uses local semantic hashing (`vantage-local-semantic-hash-v1`), synthesis runs `extractive_fallback`, and ADK orchestrator runs `offline_adk_tools_fallback` (explicitly disclosed). Live Gemini embeddings (`text-embedding-004`), grounded synthesis, and online `LlmAgent` turns await a server-side `GEMINI_API_KEY`.
+- **Docker CLI Unavailable Locally**: `Dockerfile`, `adk_service/Dockerfile`, and hardened `docker-compose.yml` are prepared, but `docker compose config` and `docker compose build` could not run without Docker installed on this workstation.
+- **Lexical Claim Heuristic Scope**: `verifyClaimsAgainstChunks()` uses deterministic lexical overlap, numeric validation, and clause-scoped negation/polarity checks (`lexical_polarity_heuristic`), **not** formal semantic NLI entailment.
 - **Local File Persistence**: SQLite (`./data/vantage.db`) runs on local filesystem storage until Phase 4 PostgreSQL / Redis migration.
 - **Precision vs. Recall Trade-Off**: `bm25` retains higher truncated returned-slot precision (`0.6909` over `2.85` returned/query vs `0.4881` over `4.80` in `hybrid_rrf`), while `hybrid_rrf` maximizes `Recall@5` (`0.9318`), standard `Precision@5` (`0.4100`), and `nDCG@5` (`0.9361`).
 

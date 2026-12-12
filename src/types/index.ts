@@ -347,6 +347,8 @@ export interface ResearchClaim {
   citationReferenceValid: boolean;
   evidenceSupportScore: number;
   supportedByEvidence: boolean;
+  contradictionDetected?: boolean;
+  verificationMethod?: "lexical_polarity_heuristic";
   verificationNote?: string;
   citations: Array<{
     chunkId: string;

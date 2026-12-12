@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { tokenizeText } from "../research/bm25";
 import type { IntelligenceStore } from "../storage";
 import { logEvent } from "../logging/logger";
-import { recordAiSpend } from "../security/budget";
+import { checkAiExecutionBudget, recordAiSpend } from "../security/budget";
 
 export interface RagEmbeddingProvider {
   readonly providerKind: "gemini" | "local_semantic_hash";
@@ -157,14 +157,19 @@ export class CachedEmbeddingService {
   private readonly primaryProvider: RagEmbeddingProvider;
   private readonly store: IntelligenceStore;
 
-  constructor(store: IntelligenceStore, provider?: RagEmbeddingProvider) {
+  constructor(
+    store: IntelligenceStore,
+    provider?: RagEmbeddingProvider,
+    options?: { allowCloud?: boolean }
+  ) {
     this.store = store;
     if (provider) {
       this.primaryProvider = provider;
     } else {
       const geminiKey = process.env.GEMINI_API_KEY?.trim();
+      const cloudPermitted = (options?.allowCloud ?? true) && checkAiExecutionBudget(0.005).allowed;
       this.primaryProvider =
-        geminiKey && !geminiKey.includes("your_")
+        cloudPermitted && geminiKey && !geminiKey.includes("your_")
           ? new GeminiEmbeddingProvider(geminiKey)
           : this.localFallback;
     }

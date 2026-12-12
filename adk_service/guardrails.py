@@ -195,10 +195,10 @@ def enforce_before_tool(
                 "blocked_guardrail",
                 "Unauthorized state-changing tool call rejected.",
             )
-        if not ctx.human_approved and not bool((args or {}).get("humanApproved")):
+        if not ctx.human_approved:
             return _block(
                 "blocked_approval",
-                "Human approval gate: saving opportunity requires explicit user approval.",
+                "Human approval gate: saving opportunity requires server-verified user approval.",
             )
 
     for v in (args or {}).values():

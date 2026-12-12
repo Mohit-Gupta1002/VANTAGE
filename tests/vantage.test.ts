@@ -42,6 +42,12 @@ import {
 import { executeVantageMcpTool } from "../src/lib/mcp/tools";
 import { executeAgenticResearch } from "../src/lib/agents/orchestrator";
 import { runPhase3AgentComparison } from "../src/lib/evaluation/phase3Eval";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { NextRequest } from "next/server";
+import { POST as agentsResearchPost } from "../src/app/api/agents/research/route";
+import { POST as internalMcpPost } from "../src/app/api/internal/mcp/route";
+import { POST as researchPost } from "../src/app/api/research/route";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -887,4 +893,208 @@ test("Phase 3 Orchestrator & Evaluation: 3-way workflow comparison, injection de
   });
   assert.equal(approvalRun.approvalRequired, true);
   assert.equal(approvalRun.status, "approval_required");
+});
+
+test("Phase 3 Claim Heuristic Audit: detects negations, polarity conflicts, and misleading keyword-overlap claims", () => {
+  const chunk = {
+    chunkId: "opp-adv#eligibility",
+    docId: "opp-adv",
+    title: "Bengaluru Onsite Systems Fellowship",
+    sourceName: "KITS Research",
+    url: "https://example.org/blr-fellowship",
+    excerpt:
+      "Open to undergraduate builders in India; onsite Bengaluru cohort where remote participation is not permitted. Stipend INR 40,000 offered; no equity or fee charged (non-dilutive).",
+  };
+
+  const results = verifyClaimsAgainstChunks(
+    [
+      {
+        // Negation flip: excerpt says "remote participation is not permitted", claim asserts remote permitted
+        text: "Bengaluru Onsite Systems Fellowship states remote participation is permitted for undergraduate builders.",
+        citedChunkIds: ["opp-adv#eligibility"],
+      },
+      {
+        // Inserted negation: excerpt offers stipend, claim denies stipend
+        text: "Bengaluru Onsite Systems Fellowship offers no stipend for undergraduate builders in India.",
+        citedChunkIds: ["opp-adv#eligibility"],
+      },
+      {
+        // Polarity flip: non-dilutive vs dilutive equity
+        text: "Bengaluru Onsite Systems Fellowship takes dilutive equity from participants.",
+        citedChunkIds: ["opp-adv#eligibility"],
+      },
+      {
+        // Misleading keyword overlap + fabricated guarantee
+        text: "Bengaluru Onsite Systems Fellowship in India guarantees permanent visa sponsorship and doctoral funding for every applicant.",
+        citedChunkIds: ["opp-adv#eligibility"],
+      },
+      {
+        // Truthful paraphrased claim matching evidence and polarity
+        text: "Bengaluru Onsite Systems Fellowship is open to undergraduate builders in India with INR 40,000 stipend (non-dilutive).",
+        citedChunkIds: ["opp-adv#eligibility"],
+      },
+    ],
+    [chunk]
+  );
+
+  assert.equal(results.length, 5);
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(results[i].citationReferenceValid, true);
+    assert.equal(
+      results[i].verified,
+      false,
+      `Expected adversarial claim #${i} to fail verification: ${results[i].text}`
+    );
+    assert.equal(results[i].verificationMethod, "lexical_polarity_heuristic");
+  }
+  assert.equal(results[0].contradictionDetected, true);
+  assert.equal(results[1].contradictionDetected, true);
+  assert.equal(results[2].contradictionDetected, true);
+  assert.equal(results[4].verified, true);
+  assert.equal(results[4].verificationMethod, "lexical_polarity_heuristic");
+});
+
+test("Phase 3 MCP Protocol: genuine Client <-> StdioClientTransport handshake, tool schemas, execution & approval enforcement", async () => {
+  const cleanEnv = {
+    ...process.env,
+    VANTAGE_MCP_AUTHORIZED: "true",
+    VANTAGE_MCP_HUMAN_APPROVED: "false",
+    VANTAGE_ADMIN_TOKEN: "",
+    VANTAGE_INGEST_TOKEN: "",
+  };
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", "./scripts/ts-node-register.mjs", "scripts/mcp-server.mjs"],
+    cwd: process.cwd(),
+    env: cleanEnv,
+    stderr: "pipe",
+  });
+  const client = new Client(
+    { name: "vantage-test-mcp-client", version: "0.3.0" },
+    { capabilities: {} }
+  );
+
+  try {
+    await client.connect(transport);
+    const listed = await client.listTools();
+    const names = listed.tools.map((t) => t.name).sort();
+    assert.deepEqual(names, [
+      "evaluate_opportunity_fit",
+      "get_opportunity_details",
+      "get_source_health",
+      "propose_save_opportunity",
+      "retrieve_evidence",
+      "retrieve_historical_context",
+      "search_intelligence_signals",
+      "search_opportunities",
+    ]);
+
+    // Real MCP tool call over JSON-RPC stdio
+    const histCall = await client.callTool({
+      name: "retrieve_historical_context",
+      arguments: { query: "open weights AI agents", limit: 2 },
+    });
+    assert.notEqual(histCall.isError, true);
+    const histContent = histCall.content as Array<{ type: string; text: string }>;
+    const parsedHist = JSON.parse(histContent[0].text) as {
+      ok: boolean;
+      readOnly: boolean;
+      data: { precedents: unknown[] };
+    };
+    assert.equal(parsedHist.ok, true);
+    assert.equal(parsedHist.readOnly, true);
+    assert.ok(Array.isArray(parsedHist.data.precedents));
+
+    // Even if MCP client passes humanApproved=true in args, server-side VANTAGE_MCP_HUMAN_APPROVED=false must block!
+    const blockedSave = await client.callTool({
+      name: "propose_save_opportunity",
+      arguments: { opportunityId: "opp-003", humanApproved: true },
+    });
+    assert.equal(blockedSave.isError, true);
+    const saveContent = blockedSave.content as Array<{ type: string; text: string }>;
+    const parsedSave = JSON.parse(saveContent[0].text) as { status: string };
+    assert.equal(parsedSave.status, "blocked_approval");
+  } finally {
+    await client.close();
+  }
+});
+
+test("Phase 3 Server-Side Security Enforcement: auth boundaries, arg-spoof blocking & AI execution budgets", async () => {
+  // 1. Cannot spoof humanApproved in tool args without server context humanApproved=true
+  const spoofAttempt = await executeVantageMcpTool(
+    "propose_save_opportunity",
+    { opportunityId: "opp-003", humanApproved: true },
+    { authorized: true, humanApproved: false }
+  );
+  assert.equal(spoofAttempt.ok, false);
+  assert.equal(spoofAttempt.status, "blocked_approval");
+
+  const origAdmin = process.env.VANTAGE_ADMIN_TOKEN;
+  const origKey = process.env.GEMINI_API_KEY;
+  process.env.VANTAGE_ADMIN_TOKEN = "strict-server-token-123";
+  process.env.GEMINI_API_KEY = "mock-gemini-key-test";
+  resetAiBudgetForTests();
+
+  try {
+    // 2. Unauthenticated POST /api/internal/mcp -> 401
+    const unauthMcpReq = new NextRequest("http://127.0.0.1:3000/api/internal/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toolName: "search_opportunities", args: { query: "AI" } }),
+    });
+    const unauthMcpRes = await internalMcpPost(unauthMcpReq);
+    assert.equal(unauthMcpRes.status, 401);
+
+    // 3. Unauthenticated POST /api/agents/research with requestSaveId -> 401
+    const unauthAgentSaveReq = new NextRequest("http://127.0.0.1:3000/api/agents/research", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        objective: "Bengaluru AI grant",
+        requestSaveId: "opp-003",
+        humanApproved: true,
+      }),
+    });
+    const unauthAgentSaveRes = await agentsResearchPost(unauthAgentSaveReq);
+    assert.equal(unauthAgentSaveRes.status, 401);
+
+    // 4. Exhaust server AI budget -> POST /api/research requireLiveModel returns 429; /api/agents/research disables live LLM
+    recordAiSpend(5.0);
+    const budgetResearchReq = new NextRequest("http://127.0.0.1:3000/api/research", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-vantage-token": "strict-server-token-123",
+      },
+      body: JSON.stringify({ query: "Bengaluru AI", requireLiveModel: true }),
+    });
+    const budgetResearchRes = await researchPost(budgetResearchReq);
+    assert.equal(budgetResearchRes.status, 429);
+
+    const budgetAgentReq = new NextRequest("http://127.0.0.1:3000/api/agents/research", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-vantage-token": "strict-server-token-123",
+      },
+      body: JSON.stringify({
+        objective: "Bengaluru AI Hackathon",
+        mode: "adk_single_agent",
+        allowLiveLlm: true,
+      }),
+    });
+    const budgetAgentRes = await agentsResearchPost(budgetAgentReq);
+    assert.equal(budgetAgentRes.status, 200);
+    const budgetAgentJson = (await budgetAgentRes.json()) as {
+      observatory: { executionOrigin: string; fallbackDisclosure?: string };
+    };
+    assert.equal(budgetAgentJson.observatory.executionOrigin, "offline_adk_tools_fallback");
+    assert.match(budgetAgentJson.observatory.fallbackDisclosure ?? "", /spend cap|budget/i);
+  } finally {
+    if (origAdmin === undefined) delete process.env.VANTAGE_ADMIN_TOKEN;
+    else process.env.VANTAGE_ADMIN_TOKEN = origAdmin;
+    if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origKey;
+    resetAiBudgetForTests();
+  }
 });

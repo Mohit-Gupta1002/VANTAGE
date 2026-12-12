@@ -28,11 +28,157 @@ function extractNumericFactTokens(text: string): string[] {
     .filter((m) => m.length >= 2);
 }
 
+const NEGATION_CUES = new Set([
+  "not",
+  "no",
+  "never",
+  "without",
+  "none",
+  "neither",
+  "cannot",
+  "lacks",
+  "lack",
+  "excludes",
+  "exclude",
+  "excluded",
+  "prohibits",
+  "prohibited",
+  "forbids",
+  "forbidden",
+]);
+
+const NEGATIVE_PREFIX_MAP: Record<string, string> = {
+  ineligible: "eligible",
+  unfunded: "funded",
+  unpaid: "paid",
+  unavailable: "available",
+  unverified: "verified",
+  unsupported: "supported",
+  nondilutive: "dilutive",
+  "non-dilutive": "dilutive",
+  equityfree: "dilutive",
+  "equity-free": "dilutive",
+};
+
+const MUTUALLY_EXCLUSIVE_POLARITIES: Array<[string[], string[]]> = [
+  [["remote", "virtual", "online"], ["onsite", "inperson"]],
+  [["free"], ["paid", "fee"]],
+  [["open", "active"], ["closed", "expired", "cancelled", "canceled"]],
+  [["eligible"], ["ineligible", "excluded"]],
+  [["funded", "stipend", "grant"], ["unfunded", "unpaid"]],
+  [["nondilutive", "equityfree"], ["dilutive", "equity"]],
+];
+
+const UNVERIFIED_ABSOLUTE_MODIFIERS = [
+  "guaranteed",
+  "guarantee",
+  "guarantees",
+  "100%",
+  "mandatory",
+  "always",
+  "everyone",
+];
+
+function normalizePolarityText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\bcan't\b/g, "cannot")
+    .replace(/\bwon't\b/g, "will not")
+    .replace(/\bisn't\b/g, "is not")
+    .replace(/\baren't\b/g, "are not")
+    .replace(/\bdon't\b/g, "do not")
+    .replace(/\bdoesn't\b/g, "does not")
+    .replace(/\bdidn't\b/g, "did not")
+    .replace(/\bno\s+longer\b/g, "not")
+    .replace(/\bin-person\b/g, "inperson")
+    .replace(/\bnon-dilutive\b/g, "nondilutive")
+    .replace(/\bequity-free\b/g, "equityfree");
+}
+
+function extractNegatedConcepts(text: string): Set<string> {
+  const clauses = normalizePolarityText(text)
+    .split(/[.;!?\n—]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const negated = new Set<string>();
+
+  for (const clause of clauses) {
+    const rawWords = clause.split(/[^a-z0-9]+/).filter(Boolean);
+    for (let i = 0; i < rawWords.length; i += 1) {
+      const w = rawWords[i];
+      if (NEGATIVE_PREFIX_MAP[w]) {
+        negated.add(NEGATIVE_PREFIX_MAP[w]);
+        if (w === "unpaid") negated.add("stipend");
+      }
+      if (NEGATION_CUES.has(w)) {
+        // Scope negation within the current clause (never cross sentence boundaries)
+        const windowSlice = rawWords.slice(i + 1, i + 4).join(" ");
+        for (const tok of tokenizeText(windowSlice)) {
+          negated.add(tok);
+        }
+      }
+    }
+  }
+  return negated;
+}
+
+function detectHeuristicContradiction(claimText: string, evidenceText: string): string | null {
+  const claimNormalized = normalizePolarityText(claimText);
+  const evidenceNormalized = normalizePolarityText(evidenceText);
+
+  const claimTokens = new Set(tokenizeText(claimNormalized));
+  const evidenceTokens = new Set(tokenizeText(evidenceNormalized));
+
+  const claimNegated = extractNegatedConcepts(claimNormalized);
+  const evidenceNegated = extractNegatedConcepts(evidenceNormalized);
+
+  // Case 1: Evidence explicitly negates concept C while claim positively asserts C without negating it
+  for (const c of evidenceNegated) {
+    if (claimTokens.has(c) && !claimNegated.has(c)) {
+      return `Potential negation conflict: cited evidence negates '${c}' whereas claim asserts it positively.`;
+    }
+  }
+
+  // Case 2: Claim negates concept C while evidence positively mentions C without negating it
+  for (const c of claimNegated) {
+    if (evidenceTokens.has(c) && !evidenceNegated.has(c)) {
+      return `Potential negation conflict: claim negates '${c}' whereas cited evidence does not.`;
+    }
+  }
+
+  // Case 3: Mutually exclusive polarity pairs (e.g., remote vs onsite, open vs closed, funded vs unfunded)
+  const claimRaw = new Set(claimNormalized.split(/[^a-z0-9]+/).filter(Boolean));
+  const evRaw = new Set(evidenceNormalized.split(/[^a-z0-9]+/).filter(Boolean));
+
+  for (const [sideA, sideB] of MUTUALLY_EXCLUSIVE_POLARITIES) {
+    const claimHasA = sideA.some((w) => claimRaw.has(w) && !claimNegated.has(w));
+    const claimHasB = sideB.some((w) => claimRaw.has(w) && !claimNegated.has(w));
+    const evHasA = sideA.some((w) => evRaw.has(w) && !evidenceNegated.has(w));
+    const evHasB = sideB.some((w) => evRaw.has(w) && !evidenceNegated.has(w));
+
+    if (claimHasA && !claimHasB && evHasB && !evHasA) {
+      return `Potential polarity conflict: claim states '${sideA[0]}' while cited evidence indicates '${sideB[0]}'.`;
+    }
+    if (claimHasB && !claimHasA && evHasA && !evHasB) {
+      return `Potential polarity conflict: claim states '${sideB[0]}' while cited evidence indicates '${sideA[0]}'.`;
+    }
+  }
+
+  // Case 4: Strong unverified guarantee / universal quantifier absent from evidence
+  for (const mod of UNVERIFIED_ABSOLUTE_MODIFIERS) {
+    if (claimNormalized.includes(mod) && !evidenceNormalized.includes(mod)) {
+      return `Claim introduces strong guarantee/quantifier ('${mod}') absent from cited evidence.`;
+    }
+  }
+
+  return null;
+}
+
 /**
- * Deterministic post-generation citation & evidence verifier.
+ * Deterministic post-generation citation & lexical-polarity heuristic verifier.
  * Explicitly separates citation reference validity (does the cited chunk ID exist?)
- * from actual claim-evidence support (does the cited chunk actually support the claim's propositions and figures?).
- * Never marks a claim verified merely because its chunk ID exists.
+ * from heuristic claim-evidence support (lexical overlap, numeric match, and negation/polarity consistency).
+ * Note: This is a deterministic lexical & polarity heuristic, NOT formal semantic NLI entailment.
  */
 export function verifyClaimsAgainstChunks(
   rawClaims: Array<{ text?: string; citedChunkIds?: string[] }>,
@@ -75,28 +221,38 @@ export function verifyClaimsAgainstChunks(
     const evidenceNumSet = new Set(extractNumericFactTokens(combinedEvidence));
     const ungroundedNums = claimNums.filter((n) => !evidenceNumSet.has(n));
 
+    const contradictionReason = detectHeuristicContradiction(text, combinedEvidence);
+    const contradictionDetected = contradictionReason !== null;
+
     const evidenceSupportScore = Number(
       Math.max(
         0,
-        Math.min(1, tokenSupportRatio - (ungroundedNums.length > 0 ? 0.45 : 0))
+        Math.min(
+          1,
+          (contradictionDetected ? Math.min(tokenSupportRatio, 0.15) : tokenSupportRatio) -
+            (ungroundedNums.length > 0 ? 0.45 : 0)
+        )
       ).toFixed(3)
     );
 
     const citationReferenceValid =
       citedIds.length > 0 && citedIds.length === requestedIds.length;
     const supportedByEvidence =
+      !contradictionDetected &&
       matchedCount >= 2 &&
-      tokenSupportRatio >= 0.35 &&
+      tokenSupportRatio >= 0.6 &&
       ungroundedNums.length === 0;
     const verified = citationReferenceValid && supportedByEvidence;
 
     let verificationNote: string | undefined;
     if (!citationReferenceValid) {
       verificationNote = "Partial citation reference mismatch (ungrounded chunk ID stripped).";
+    } else if (contradictionReason) {
+      verificationNote = `${contradictionReason} (lexical heuristic check)`;
     } else if (ungroundedNums.length > 0) {
       verificationNote = `Claim cites unverified numeric value(s) absent from excerpt: ${ungroundedNums.join(", ")}.`;
     } else if (!supportedByEvidence) {
-      verificationNote = `Low lexical entailment (${Math.round(tokenSupportRatio * 100)}%) against cited excerpt.`;
+      verificationNote = `Insufficient lexical support heuristic (${Math.round(tokenSupportRatio * 100)}% token overlap < 60% threshold); not proven entailed.`;
     }
 
     verifiedClaims.push({
@@ -105,6 +261,8 @@ export function verifyClaimsAgainstChunks(
       citationReferenceValid,
       evidenceSupportScore,
       supportedByEvidence,
+      contradictionDetected,
+      verificationMethod: "lexical_polarity_heuristic",
       verificationNote,
       citations,
       verified,

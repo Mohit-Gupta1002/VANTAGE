@@ -12,20 +12,32 @@ import {
   executeVantageMcpTool,
 } from "../src/lib/mcp/tools.ts";
 
+const configuredToken =
+  process.env.VANTAGE_ADMIN_TOKEN?.trim() || process.env.VANTAGE_INGEST_TOKEN?.trim() || "";
+const mcpToken = process.env.VANTAGE_MCP_TOKEN?.trim() || "";
+
 const mcpAuthorized =
-  Boolean(process.env.VANTAGE_MCP_AUTHORIZED?.trim() === "true") ||
-  process.env.NODE_ENV !== "production";
+  process.env.VANTAGE_MCP_AUTHORIZED?.trim() === "true" ||
+  (Boolean(configuredToken) && mcpToken === configuredToken) ||
+  (!configuredToken && process.env.NODE_ENV !== "production");
+
+// State-changing mutations require explicit server/operator env enablement over stdio MCP
+const mcpHumanApproved = process.env.VANTAGE_MCP_HUMAN_APPROVED?.trim() === "true";
 
 const server = new McpServer({
   name: "vantage-intelligence-mcp",
   version: "0.3.0",
 });
 
+/**
+ * @param {{ ok: boolean }} result
+ * @returns {{ content: Array<{ type: "text"; text: string }>; isError: boolean }}
+ */
 function formatToolOutput(result) {
   return {
     content: [
       {
-        type: "text",
+        type: /** @type {const} */ ("text"),
         text: JSON.stringify(result, null, 2),
       },
     ],
@@ -149,7 +161,7 @@ server.registerTool(
     formatToolOutput(
       await executeVantageMcpTool("propose_save_opportunity", args, {
         authorized: mcpAuthorized,
-        humanApproved: Boolean(args.humanApproved),
+        humanApproved: mcpHumanApproved,
         actor: "mcp_stdio",
       })
     )

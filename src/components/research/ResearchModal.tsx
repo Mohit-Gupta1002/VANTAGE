@@ -266,13 +266,12 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                 </div>
                 <div className="text-right font-mono text-[11px]">
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
-                      report.evidenceStatus === "grounded"
-                        ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
-                        : report.evidenceStatus === "partial"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${report.evidenceStatus === "grounded"
+                      ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
+                      : report.evidenceStatus === "partial"
                         ? "bg-amber-950/50 text-amber-300 border-amber-700/50"
                         : "bg-rose-950/50 text-rose-300 border-rose-700/50"
-                    }`}
+                      }`}
                   >
                     {report.evidenceStatus === "grounded" ? (
                       <CheckCircle2 className="w-3 h-3" />
@@ -414,11 +413,10 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                                   {tc.agentName} → {tc.toolName}
                                 </span>
                                 <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
-                                    tc.status === "allowed"
-                                      ? "bg-emerald-950/60 text-emerald-300"
-                                      : "bg-rose-950/60 text-rose-300"
-                                  }`}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${tc.status === "allowed"
+                                    ? "bg-emerald-950/60 text-emerald-300"
+                                    : "bg-rose-950/60 text-rose-300"
+                                    }`}
                                 >
                                   {tc.status} • {tc.durationMs} ms
                                 </span>
@@ -483,14 +481,17 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                         <div key={idx} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span
-                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                                claim.verified
-                                  ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
-                                  : "bg-amber-950/50 text-amber-300 border-amber-700/50"
-                              }`}
+                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${claim.verified
+                                ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
+                                : "bg-amber-950/50 text-amber-300 border-amber-700/50"
+                                }`}
                             >
-                              {claim.verified ? "VERIFIED SUPPORT" : "UNVERIFIED CLAIM"} • Support{" "}
-                              {Math.round((claim.evidenceSupportScore ?? 0) * 100)}%
+                              {claim.verified
+                                ? "LEXICAL HEURISTIC SUPPORT"
+                                : claim.contradictionDetected
+                                ? "CONTRADICTION / CONFLICT"
+                                : "UNVERIFIED (HEURISTIC)"}{" "}
+                              • Overlap {Math.round((claim.evidenceSupportScore ?? 0) * 100)}%
                             </span>
                             {claim.verificationNote && (
                               <span className="text-[10px] text-amber-300">{claim.verificationNote}</span>

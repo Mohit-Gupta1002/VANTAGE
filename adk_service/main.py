@@ -56,6 +56,7 @@ class AdkRunRequest(BaseModel):
     mode: Literal["adk_single_agent", "adk_multi_agent"] = "adk_multi_agent"
     domain: str = "All"
     geography: str = ""
+    callerAuthorized: bool = False
     humanApproved: bool = False
     requestSaveId: Optional[str] = None
     allowLiveLlm: bool = True
@@ -105,8 +106,8 @@ async def run_agent_workflow(
             mode=payload.mode,
             domain=payload.domain,
             geography=payload.geography,
-            authorized=authorized,
-            human_approved=payload.humanApproved,
+            authorized=bool(authorized and payload.callerAuthorized),
+            human_approved=bool(authorized and payload.callerAuthorized and payload.humanApproved),
             request_save_id=payload.requestSaveId,
             allow_live_llm=payload.allowLiveLlm,
         )

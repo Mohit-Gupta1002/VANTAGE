@@ -29,15 +29,18 @@ Implemented in `src/lib/security/auth.ts` and `src/app/api/auth/session/route.ts
   - Sliding-window rate limit: max 4 ingestion runs per minute per client (`429 Too Many Requests` with `Retry-After`).
 - **`POST /api/research` & AI Budget Limits (`src/lib/security/budget.ts`)**:
   - Sliding-window rate limit: max 30 queries per minute per client.
-  - Paid Gemini model calls (`text-embedding-004`, `gemini-2.5-flash`) are gated behind `verifyWorkstationAuthorization()` plus hourly request caps (`VANTAGE_AI_MAX_HOURLY_REQUESTS`, default `60`) and daily spend caps (`VANTAGE_AI_MAX_DAILY_USD`, default `$1.00 USD`). Unauthenticated or over-budget callers fail closed when `requireLiveModel: true` (`401`/`429`) or cleanly fall back to free deterministic local tools.
+  - Paid Gemini model calls (`text-embedding-004`, `gemini-2.5-flash`) are gated behind `verifyWorkstationAuthorization()` plus hourly request caps (`VANTAGE_AI_MAX_HOURLY_REQUESTS`, default `60`) and daily spend caps (`VANTAGE_AI_MAX_DAILY_USD`, default `$1.00 USD`). Both synthesis (`synthesizer.ts`) and cached embeddings (`CachedEmbeddingService` `allowCloud` + `checkAiExecutionBudget`) enforce budgets server-side; unauthenticated or over-budget callers fail closed when `requireLiveModel: true` (`401`/`429`) or fall back to deterministic offline tools.
 - **`POST /api/agents/research` & `/api/internal/mcp`**:
-  - Agentic runs enforce objective-level `detectPromptInjection()`, `ModelArmorInspector` screening, read-only tool allowlists (explicitly blocking `run_sql`, `exec_shell`, `read_file`, arbitrary `fetch_url`), loop prevention (`maxDuplicateCalls = 2`), max tool-call caps (`12`), max ADK step limit (`RunConfig(max_llm_calls=10)`), `25s` timeouts, secret redaction (`redact_secrets`), and mandatory `humanApproved: true` + authorization before `propose_save_opportunity`.
+  - Agentic runs enforce objective-level `detectPromptInjection()`, `ModelArmorInspector` screening, read-only tool allowlists (explicitly blocking `run_sql`, `exec_shell`, `read_file`, arbitrary `fetch_url`), loop prevention (`maxDuplicateCalls = 2`), max tool-call caps (`12`), max ADK step limit (`RunConfig(max_llm_calls=10)`), `25s` timeouts, and secret redaction (`redact_secrets`).
+  - Human approval gates for `propose_save_opportunity` are enforced **strictly from server-verified context** (`ctx.humanApproved` / `VANTAGE_MCP_HUMAN_APPROVED`); LLM or caller-supplied `args.humanApproved` flags cannot bypass the gate.
+  - `adk_service/main.py` intersects service-to-service token verification with `payload.callerAuthorized` so unauthenticated web callers never inherit internal ADK privileges.
   - MCP tool `evaluate_opportunity_fit` rejects unauthenticated callers with HTTP `403` (`blocked_unauthorized`).
 
-### D. Secret Handling, Citation Verification & Structured Logging
-Implemented in `src/lib/logging/logger.ts` and `src/lib/rag/synthesizer.ts`:
+### D. Secret Handling, Citation Heuristic & Container Isolation
+Implemented in `src/lib/logging/logger.ts`, `src/lib/rag/synthesizer.ts`, and `docker-compose.yml`:
 - All server secrets remain strictly server-side (no `NEXT_PUBLIC_*` secret keys).
-- `verifyClaimsAgainstChunks()` explicitly separates `citationReferenceValid` (chunk ID existence) from `supportedByEvidence` (token & numeric fact entailment against cited excerpts); contradicted or hallucinated figures are never marked `verified: true`.
+- `verifyClaimsAgainstChunks()` runs `lexical_polarity_heuristic`: separates `citationReferenceValid` (chunk ID existence) from `supportedByEvidence` (≥60% lexical token overlap, numeric fact match, clause-scoped negation check, and mutually exclusive polarity conflict detection). It explicitly labels itself as a deterministic heuristic, **not** formal semantic NLI entailment.
+- `docker-compose.yml` requires explicit `VANTAGE_ADMIN_TOKEN`, `VANTAGE_INGEST_TOKEN`, and `VANTAGE_SESSION_SECRET` (`:?` interpolation with zero default tokens), binds web ingress to `127.0.0.1:3000`, isolates `vantage-adk` on an `internal: true` bridge network without host port mapping, sets `read_only: true` + `cap_drop: [ALL]` + `no-new-privileges:true`, and runs non-root container users (`USER node`, `USER vantage`).
 - `logEvent()` emits structured JSON logs while automatically redacting keys matching `token`, `secret`, `key`, `password`, `authorization`, `cookie`, `gemini_api_key`, `database_url`, and inline `Bearer ...` strings.
 
 ### E. Fault Isolation, Timeouts & Bounded Retries

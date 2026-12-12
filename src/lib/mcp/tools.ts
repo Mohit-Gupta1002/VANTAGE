@@ -443,7 +443,9 @@ export async function executeVantageMcpTool(
           error: "Authorization required before saving an opportunity to user workspace.",
         };
       }
-      if (!ctx.humanApproved && !parsed.humanApproved) {
+      // Security boundary: human approval must originate from verified server/workstation context,
+      // never from an LLM/tool caller supplying humanApproved inside args.
+      if (!ctx.humanApproved) {
         return {
           ok: false,
           toolName,
@@ -451,7 +453,7 @@ export async function executeVantageMcpTool(
           status: "blocked_approval",
           durationMs: Number((performance.now() - t0).toFixed(2)),
           error:
-            "Human approval gate: saving an opportunity is state-changing and requires explicit humanApproved confirmation.",
+            "Human approval gate: saving an opportunity is state-changing and requires server-verified humanApproved confirmation.",
         };
       }
 

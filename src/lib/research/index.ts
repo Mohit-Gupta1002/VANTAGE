@@ -251,7 +251,9 @@ export async function executeResearchQuery(
 
   if (requestedMode !== "bm25") {
     const tVecStart = performance.now();
-    const embeddingService = new CachedEmbeddingService(store);
+    const embeddingService = new CachedEmbeddingService(store, undefined, {
+      allowCloud: params.enableGemini ?? true,
+    });
     const indexed = await ensureChunksIndexed(filteredOpps, filteredSigs, store, embeddingService);
     embeddingProvider = indexed.providerKind;
     cacheHits += indexed.cacheHits;

@@ -80,6 +80,7 @@ async function tryExternalAdkService(
         mode: opts.mode,
         domain: opts.domain ?? "All",
         geography: opts.geography ?? "",
+        callerAuthorized: opts.authorized,
         humanApproved: Boolean(opts.humanApproved),
         requestSaveId: opts.requestSaveId,
         allowLiveLlm: opts.allowLiveLlm ?? true,

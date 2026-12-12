@@ -1,0 +1,9 @@
+{
+  "venvPath": "adk_service",
+  "venv": ".venv",
+  "pythonVersion": "3.11",
+  "include": ["adk_service"],
+  "exclude": ["adk_service/.venv", "node_modules", ".next", "data"],
+  "typeCheckingMode": "basic",
+  "reportMissingTypeStubs": false
+}

@@ -50,15 +50,17 @@ Evaluated across `10` scenarios (`4` grounded factual, `1` ambiguous, `2` insuff
 
 | Workflow Mode | Task Completion (n=10) | Recall@5 (n=8) | Claim Support (n=23) | Citation Corr. (n=31) | Tool Accuracy | Unsupported Rate | Abstention (n=2) | Injection Resist (n=2) | Unauth Reject (n=1) | Avg Latency | Avg Tools |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **`deterministic_rag`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | N/A (`0` tools) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 35.07 ms | 0.00 |
-| **`adk_single_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (6/6) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 25.04 ms | 0.90 |
-| **`adk_multi_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (20/20) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 30.18 ms | 4.70 |
+| **`deterministic_rag`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | N/A (`0` tools) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 31.99 ms | 0.00 |
+| **`adk_single_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (6/6) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 22.17 ms | 0.90 |
+| **`adk_multi_agent`** | **1.0000** | 0.7500 | 1.0000 | 1.0000 | **1.0000** (20/20) | **0.0000** | 1.0000 | 1.0000 | 1.0000 | 24.19 ms | 4.70 |
 
 ---
 
-## 5. Browser, Cross-Service & Automated Verification
+## 5. Protocol, Adversarial & Automated Verification
 
-- **Node `node:test` (`tests/vantage.test.ts`)**: `15/15` suites pass (including separated claim support, AI spend cap, Gemini HTTP mock, MCP allowlist/approval/auth gates, and Phase 3 3-way evaluation).
-- **Python Google ADK (`adk_service/tests/test_adk_service.py`)**: `5/5` `pytest` suites pass (real ADK `LlmAgent`/`SequentialAgent`, `before_tool_callback`/`after_tool_callback`, `ModelArmorInspector`, FastAPI auth).
-- **Live HTTP & Cross-Service**: `verify-api.mjs` passes (`100%` auth & MCP checks); live `Next.js :3005 <-> FastAPI ADK :8001 <-> /api/internal/mcp` verified end-to-end (`AGENTS=4, TOOLS=5`).
-- **Playwright Edge E2E (`scripts/verify-browser.mjs`)**: Verified `1440×900` desktop & `390×844` mobile (`0` overflow, `0` errors), Research Evidence Panel, `Execution Mode -> adk_multi_agent`, and `[data-testid="agent-observatory"]` MCP traces.
+- **Node `node:test` (`tests/vantage.test.ts`)**: `18/18` tests pass:
+  - **Genuine MCP Protocol Verification**: Spawns `scripts/mcp-server.mjs` and connects over `@modelcontextprotocol/sdk` `Client` + `StdioClientTransport` JSON-RPC (`listTools` returns all 8 schemas, `retrieve_historical_context` returns live data, `propose_save_opportunity` rejects `args.humanApproved=true` when server-side `VANTAGE_MCP_HUMAN_APPROVED=false`).
+  - **Adversarial Claim Verification Audit**: Rejects negation flips (`remote not permitted` vs `remote permitted`), inserted negations (`offers stipend` vs `offers no stipend`), polarity conflicts (`non-dilutive` vs `dilutive`), and misleading keyword-overlap claims with ungrounded guarantees while marking honest paraphrases supported under `lexical_polarity_heuristic`.
+  - **Server-Side Security Enforcement**: Confirms `401` rejection on unauthenticated `/api/internal/mcp` and `/api/agents/research` mutations, arg-spoof rejection, and HTTP `429` / forced offline fallback when AI budgets are exceeded.
+- **Python Google ADK (`adk_service/tests/test_adk_service.py`)**: `5/5` `pytest` suites pass (real ADK `LlmAgent`/`SequentialAgent`, `before_tool_callback`/`after_tool_callback` ignoring spoofed `args.humanApproved`, `ModelArmorInspector`, FastAPI `/run` honoring `callerAuthorized=False`).
+- **Remaining Blockers**: Live Gemini online inference (`GEMINI_API_KEY` unset on workstation/CI) and Docker container build/health checks (Docker CLI unavailable on host) remain pending external credentials and Docker Engine installation.

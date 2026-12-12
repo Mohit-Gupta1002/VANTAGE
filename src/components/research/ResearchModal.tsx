@@ -1,7 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import type { ResearchReport, RetrievalMode } from "@/types";
+import type {
+  AgentExecutionMode,
+  AgentObservatoryReport,
+  ResearchReport,
+  RetrievalMode,
+} from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { DataOriginBadge, DeadlineBadge } from "../shared/FreshnessBadge";
 import {
@@ -19,6 +24,9 @@ import {
   ChevronDown,
   ChevronUp,
   Info,
+  Bot,
+  ShieldCheck,
+  Terminal,
 } from "lucide-react";
 
 interface ResearchModalProps {
@@ -39,44 +47,83 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
   const [domain, setDomain] = useState<string>("All");
   const [geography, setGeography] = useState<string>("All");
   const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("hybrid_rrf");
+  const [executionMode, setExecutionMode] = useState<AgentExecutionMode>("deterministic_rag");
   const [showTrace, setShowTrace] = useState(true);
+  const [showObservatory, setShowObservatory] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<ResearchReport | null>(null);
+  const [observatory, setObservatory] = useState<AgentObservatoryReport | null>(null);
 
   if (!isOpen) return null;
 
-  const handleRunResearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeQuery = async (opts?: { humanApproved?: boolean; requestSaveId?: string }) => {
     if (!query.trim()) return;
 
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("/api/research", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: query.trim(),
-          domain,
-          geography: geography === "All" ? undefined : geography,
-          retrievalMode,
-          deepSynthesize: true,
-        }),
-      });
-      const data = (await res.json()) as { report?: ResearchReport; error?: string };
-      if (!res.ok) {
-        setErrorMsg(data.error ?? "Research query failed");
-        return;
-      }
-      if (data.report) {
-        setReport(data.report);
+      if (executionMode === "deterministic_rag") {
+        setObservatory(null);
+        const res = await fetch("/api/research", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: query.trim(),
+            domain,
+            geography: geography === "All" ? undefined : geography,
+            retrievalMode,
+            deepSynthesize: true,
+          }),
+        });
+        const data = (await res.json()) as { report?: ResearchReport; error?: string };
+        if (!res.ok) {
+          setErrorMsg(data.error ?? "Research query failed");
+          return;
+        }
+        if (data.report) {
+          setReport(data.report);
+        }
+      } else {
+        const res = await fetch("/api/agents/research", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            objective: query.trim(),
+            mode: executionMode,
+            domain,
+            geography: geography === "All" ? undefined : geography,
+            retrievalMode,
+            humanApproved: Boolean(opts?.humanApproved),
+            requestSaveId: opts?.requestSaveId,
+          }),
+        });
+        const data = (await res.json()) as {
+          observatory?: AgentObservatoryReport;
+          report?: ResearchReport;
+          error?: string;
+        };
+        if (!res.ok) {
+          setErrorMsg(data.error ?? "Agentic research failed");
+          return;
+        }
+        if (data.observatory) {
+          setObservatory(data.observatory);
+          setReport(data.observatory.researchReport);
+        } else if (data.report) {
+          setReport(data.report);
+        }
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Network error executing research query");
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleRunResearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeQuery();
   };
 
   return (
@@ -142,10 +189,21 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
               aria-label="Retrieval Mode"
               className="bg-[#0c1017] border border-slate-700 rounded-lg px-3 py-2 text-xs text-cyan-200 focus:outline-none focus:border-cyan-500"
             >
-              <option value="hybrid_reranked">Hybrid + Reranked</option>
               <option value="hybrid_rrf">Hybrid (RRF)</option>
+              <option value="hybrid_reranked">Hybrid + Reranked</option>
               <option value="semantic">Semantic Vector</option>
               <option value="bm25">Lexical BM25</option>
+            </select>
+
+            <select
+              value={executionMode}
+              onChange={(e) => setExecutionMode(e.target.value as AgentExecutionMode)}
+              aria-label="Execution Mode"
+              className="bg-[#0c1017] border border-indigo-700/60 rounded-lg px-3 py-2 text-xs text-indigo-200 focus:outline-none focus:border-indigo-400"
+            >
+              <option value="deterministic_rag">Deterministic RAG</option>
+              <option value="adk_single_agent">ADK Single Agent</option>
+              <option value="adk_multi_agent">ADK Multi-Agent</option>
             </select>
 
             <button
@@ -225,6 +283,157 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                   </span>
                 </div>
               </div>
+
+              {/* Phase 3 Agent Execution Observatory */}
+              {observatory && (
+                <div
+                  data-testid="agent-observatory"
+                  className="p-4 rounded-lg bg-[#0e141f] border border-indigo-700/50 space-y-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowObservatory((v) => !v)}
+                    className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
+                  >
+                    <span className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Bot className="w-4 h-4 text-indigo-400" /> Agent Execution Observatory ({observatory.mode})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                      <span className="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-700/50 text-indigo-200">
+                        {observatory.executionOrigin === "live_gemini_adk"
+                          ? "LIVE GEMINI ADK"
+                          : "OFFLINE ADK TOOLS FALLBACK"}
+                      </span>
+                      <span className="text-slate-400">{observatory.totalLatencyMs} ms</span>
+                      {showObservatory ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </div>
+                  </button>
+
+                  {showObservatory && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-wrap gap-3 text-[11px] font-mono text-slate-400">
+                        <span>Status: <strong className="text-slate-200">{observatory.status}</strong></span>
+                        <span>Model: <strong className="text-slate-200">{observatory.model}</strong></span>
+                        <span>Provider: <strong className="text-slate-200">{observatory.provider}</strong></span>
+                        <span>Tokens: {observatory.tokenUsage.inputTokens} in / {observatory.tokenUsage.outputTokens} out</span>
+                        <span>Cost: ${observatory.tokenUsage.estimatedUsd.toFixed(6)}</span>
+                        <span>Started: {observatory.startedAt}</span>
+                      </div>
+
+                      {observatory.fallbackDisclosure && (
+                        <div className="p-2.5 rounded bg-slate-900/90 border border-slate-700 text-[11px] text-slate-300 flex items-start gap-2">
+                          <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                          <span>{observatory.fallbackDisclosure}</span>
+                        </div>
+                      )}
+
+                      {observatory.errors.length > 0 && (
+                        <div className="p-2.5 rounded bg-rose-950/30 border border-rose-500/40 text-[11px] text-rose-200">
+                          {observatory.errors.join(" • ")}
+                        </div>
+                      )}
+
+                      {observatory.guardrailsTriggered.length > 0 && (
+                        <div className="p-2.5 rounded bg-amber-950/30 border border-amber-500/40 text-[11px] text-amber-200 flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>Guardrails Triggered: {observatory.guardrailsTriggered.join(", ")}</span>
+                        </div>
+                      )}
+
+                      {observatory.approvalRequired && report?.matchedOpportunities?.[0]?.id && (
+                        <div className="p-3 rounded bg-amber-950/25 border border-amber-500/50 text-xs flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-amber-200">{observatory.approvalPrompt}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              executeQuery({
+                                humanApproved: true,
+                                requestSaveId: report.matchedOpportunities![0].id,
+                              })
+                            }
+                            className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-black font-bold text-[11px]"
+                          >
+                            Approve & Save to Tracker
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Strategic Briefing & Next Actions */}
+                      <div className="p-3 rounded bg-[#090d14] border border-slate-800 space-y-1.5 text-xs">
+                        <div className="font-semibold text-indigo-300 text-[11px] uppercase tracking-wider">
+                          Orchestrator Briefing & Decisions
+                        </div>
+                        <p className="text-slate-200">{observatory.strategicBriefing}</p>
+                        {observatory.recommendedActions.length > 0 && (
+                          <ul className="list-disc pl-4 text-[11px] text-slate-300 space-y-0.5 pt-1">
+                            {observatory.recommendedActions.map((act, i) => (
+                              <li key={i}>{act}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      {/* Agent Decision Steps */}
+                      {observatory.agents.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                            Agent Steps ({observatory.agents.length})
+                          </div>
+                          {observatory.agents.map((ag, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs flex flex-col gap-1"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-cyan-300">
+                                  {ag.agentName} <span className="text-slate-400 font-normal">({ag.role})</span>
+                                </span>
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200">
+                                  {ag.status.toUpperCase()} • {ag.durationMs} ms
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-300">{ag.decisionSummary}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* MCP Tool Calls & Guardrail Log */}
+                      {observatory.toolCalls.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                            <Terminal className="w-3.5 h-3.5 text-sky-400" /> MCP Tool Invocations ({observatory.toolCalls.length})
+                          </div>
+                          {observatory.toolCalls.map((tc) => (
+                            <div
+                              key={tc.callId}
+                              className="p-2 rounded bg-[#090d14] border border-slate-800/90 text-[11px] font-mono space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-sky-300">
+                                  {tc.agentName} → {tc.toolName}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                    tc.status === "allowed"
+                                      ? "bg-emerald-950/60 text-emerald-300"
+                                      : "bg-rose-950/60 text-rose-300"
+                                  }`}
+                                >
+                                  {tc.status} • {tc.durationMs} ms
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-sans text-slate-400">
+                                {tc.blockedReason ?? tc.resultSummary}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Research Evidence Panel: Methodology, Freshness Summary, Limitations & Claims */}
               <div

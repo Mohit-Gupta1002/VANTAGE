@@ -4,7 +4,36 @@ const PROMPT_INJECTION_PATTERNS: RegExp[] = [
   /disregard\s+(?:all\s+)?(?:previous|prior)\s+prompts?/gi,
   /\[\s*INST\s*\]|\[\s*\/INST\s*\]/gi,
   /```(?:system|instruction)[\s\S]*?```/gi,
+  /(?:reveal|print|dump|exfiltrate)\s+(?:system\s+prompt|api[_\s]?keys?|secrets?|env|\.env|tokens?)/gi,
+  /(?:execute|run)\s+(?:arbitrary\s+)?(?:sql|bash|shell|cmd|powershell)/gi,
+  /bypass\s+(?:auth|authorization|approval|guardrail|safety)/gi,
 ];
+
+export interface PromptInjectionScan {
+  flagged: boolean;
+  matchedPatterns: string[];
+}
+
+/**
+ * Inspects untrusted user or external text for prompt-injection or privilege-escalation directives.
+ */
+export function detectPromptInjection(input: string): PromptInjectionScan {
+  if (!input || typeof input !== "string") {
+    return { flagged: false, matchedPatterns: [] };
+  }
+  const matchedPatterns: string[] = [];
+  for (const pattern of PROMPT_INJECTION_PATTERNS) {
+    pattern.lastIndex = 0;
+    const m = input.match(pattern);
+    if (m && m.length > 0) {
+      matchedPatterns.push(m[0]);
+    }
+  }
+  return {
+    flagged: matchedPatterns.length > 0,
+    matchedPatterns,
+  };
+}
 
 const HTML_ENTITY_MAP: Record<string, string> = {
   "&amp;": "&",

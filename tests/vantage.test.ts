@@ -633,6 +633,11 @@ test("Phase 2 Evaluation: >= 100 audited records 4-way comparison passes integri
   const phase2 = await runPhase2RetrievalComparison();
   assert.ok(phase2.corpusSize >= 100, `Expected >= 100 records, got ${phase2.corpusSize}`);
   assert.ok(phase2.heldOutQueriesCount >= 20);
+  assert.equal(phase2.modes.bm25.precisionAt5.sampleSize, 75);
+  assert.ok(phase2.modes.hybrid_reranked.precisionOverReturnedAt5.sampleSize < 75);
+  assert.ok(
+    phase2.modes.hybrid_reranked.precisionAt5.estimate >= phase2.modes.bm25.precisionAt5.estimate
+  );
   assert.equal(phase2.modes.bm25.abstentionAccuracy.estimate, 1);
   assert.equal(phase2.modes.hybrid_reranked.abstentionAccuracy.estimate, 1);
   assert.equal(phase2.modes.hybrid_reranked.citationCorrectnessRate.estimate, 1);

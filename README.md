@@ -101,7 +101,7 @@ npm run start
 - **Dependency Security (`npm audit --audit-level=high`)**: `0` vulnerabilities; CI security gate runs without `|| true`.
 - **Live Source Ingestion & Indexing**: `8 / 8` public adapters verified; ingested live records automatically chunked & indexed (`518` live chunks persisted in `./data/vantage.db`).
 - **Automated Checks**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`12/12` passed), `scripts/test-engine.mjs` (`4/4` passed), `next build` (`15` routes built), `verify:api` & Playwright `verify:browser` passed.
-- **Phase 2 4-Way Benchmark ($n=113$ Corpus, $n=20$ Held-Out Queries)**: `hybrid_rrf` achieved highest `Recall@5 = 0.9167` & `nDCG@5 = 0.9264`; `hybrid_reranked` (default) achieved `Recall@5 = 0.8889` (`+0.0278` over `bm25`), `nDCG@5 = 0.9073` (`+0.0258` over `bm25`), `Precision@5 = 0.6154`, `Abstention = 1.0000` ($n=5$), and `Citation Support = 1.0000` ($n=101$). See [EVALUATION.md](./EVALUATION.md) for complete intervals and trade-off analysis.
+- **Phase 2 4-Way Benchmark ($n=113$ Corpus, $n=20$ Held-Out Queries)**: Under offline `local_semantic_hash` fallback (`$0.00`), `hybrid_rrf` achieved highest `Recall@5 = 0.9167` (`+0.0556` over `bm25`), standard `Precision@5 = 0.4400` (`+0.0267`), and `nDCG@5 = 0.9264`; `hybrid_reranked` (default) achieved `Recall@5 = 0.8889` (`+0.0278`), standard `Precision@5 = 0.4267` (`+0.0134` vs `0.4133` in `bm25`), returned-slot `PrecisionOverReturned@5 = 0.6154` (vs `0.6889` sparse `bm25`), `nDCG@5 = 0.9073` (`+0.0258`), `Abstention = 1.0000` ($n=5$), and `Citation Support = 1.0000` ($n=101$). See [EVALUATION.md](./EVALUATION.md) for oracle ceiling analysis and full confidence intervals.
 
 ---
 
@@ -109,7 +109,7 @@ npm run start
 
 - **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via `IntelligenceStore`.
 - **Offline Semantic Hash vs Cloud Neural Embeddings**: When `GEMINI_API_KEY` is unset, vector search uses deterministic local semantic feature hashing (`vantage-local-semantic-hash-v1`) and synthesis uses extractive claim quoting (both explicitly disclosed in `executionTrace.fallbackDisclosure`). Dense semantic recall of distant paraphrases improves further when `GEMINI_API_KEY` is supplied.
-- **Hybrid Precision-Recall Trade-off**: `bm25` still holds slightly higher `Precision@5` (`0.6889` vs `0.6154`) due to sparser result emission; users can toggle between `hybrid_reranked`, `hybrid_rrf`, `semantic`, and `bm25` directly in the Research Modal.
+- **Precision vs. Recall Trade-Off**: `bm25` retains higher truncated precision over returned slots (`0.6889` across `45` emitted items vs `0.6154` across `52` in `hybrid_reranked`) by stopping earlier when lexical tokens are absent, whereas `hybrid_reranked` achieves higher standard `Precision@5` (`0.4267` vs `0.4133`), `Recall@5` (`0.8889` vs `0.8611`), and `nDCG@5` (`0.9073` vs `0.8815`). Users can switch retrieval modes per query.
 - **Curated Modules**: `HistoricalView`, `FutureScenariosView`, and `IntersectionLabView` baseline syntheses remain curated/heuristic (with live signal enrichment in `IntersectionLabView`).
 
 ---

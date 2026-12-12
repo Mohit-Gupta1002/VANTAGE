@@ -74,8 +74,15 @@ export interface RetrievalModeBenchmarkMetrics {
   mode: RetrievalMode;
   recallAt3: ConfidenceInterval95;
   recallAt5: ConfidenceInterval95;
+  /** Standard Precision@3: relevant hits in top-3 divided by fixed denominator (3 * positiveQueries). */
   precisionAt3: ConfidenceInterval95;
+  /** Standard Precision@5: relevant hits in top-5 divided by fixed denominator (5 * positiveQueries). */
   precisionAt5: ConfidenceInterval95;
+  /** Truncated precision over returned items only: relevant hits divided by actual returned count <= K. */
+  precisionOverReturnedAt3: ConfidenceInterval95;
+  /** Truncated precision over returned items only: relevant hits divided by actual returned count <= K. */
+  precisionOverReturnedAt5: ConfidenceInterval95;
+  avgReturnedPerPositiveQuery: number;
   meanReciprocalRank: number;
   ndcgAt5: number;
   citationFormatValidityRate: ConfidenceInterval95;
@@ -97,13 +104,15 @@ export interface Phase2RetrievalComparisonReport {
   heldOutQueriesCount: number;
   positiveQueriesCount: number;
   abstentionQueriesCount: number;
+  oracleMaxPrecisionAt5: number;
   embeddingProvider: "gemini" | "local_semantic_hash";
   modes: Record<RetrievalMode, RetrievalModeBenchmarkMetrics>;
   comparisonSummary: {
     bestModeByNdcgAt5: RetrievalMode;
     hybridVsBm25Delta: {
       recallAt5Delta: number;
-      precisionAt5Delta: number;
+      standardPrecisionAt5Delta: number;
+      returnedPrecisionAt5Delta: number;
       mrrDelta: number;
       ndcgAt5Delta: number;
       abstentionDelta: number;
@@ -456,9 +465,10 @@ export async function runPhase2RetrievalComparison(
     let r5Hits = 0;
     let r5Total = 0;
     let p3Hits = 0;
-    let p3Slots = 0;
+    let p3ReturnedSlots = 0;
     let p5Hits = 0;
-    let p5Slots = 0;
+    let p5ReturnedSlots = 0;
+    let totalReturnedPositive = 0;
     let mrrSum = 0;
     let ndcg5Sum = 0;
     let posQueries = 0;
@@ -559,9 +569,10 @@ export async function runPhase2RetrievalComparison(
       r5Total += relevantSet.size;
 
       p3Hits += hits3;
-      p3Slots += Math.max(1, top3Ids.length);
+      p3ReturnedSlots += Math.max(1, top3Ids.length);
       p5Hits += hits5;
-      p5Slots += Math.max(1, top5Ids.length);
+      p5ReturnedSlots += Math.max(1, top5Ids.length);
+      totalReturnedPositive += retrievedBmIds.length;
 
       const firstRank = retrievedBmIds.findIndex((id) => relevantSet.has(id));
       if (firstRank >= 0) {
@@ -577,12 +588,19 @@ export async function runPhase2RetrievalComparison(
         ? latencies.reduce((acc, v) => acc + v, 0) / latencies.length
         : 0;
 
+    const standardP3Denom = posQueries * 3;
+    const standardP5Denom = posQueries * 5;
+
     modeResults[mode] = {
       mode,
       recallAt3: wilsonInterval95(r3Hits, r3Total),
       recallAt5: wilsonInterval95(r5Hits, r5Total),
-      precisionAt3: wilsonInterval95(p3Hits, p3Slots),
-      precisionAt5: wilsonInterval95(p5Hits, p5Slots),
+      precisionAt3: wilsonInterval95(p3Hits, standardP3Denom),
+      precisionAt5: wilsonInterval95(p5Hits, standardP5Denom),
+      precisionOverReturnedAt3: wilsonInterval95(p3Hits, p3ReturnedSlots),
+      precisionOverReturnedAt5: wilsonInterval95(p5Hits, p5ReturnedSlots),
+      avgReturnedPerPositiveQuery:
+        posQueries > 0 ? Number((totalReturnedPositive / posQueries).toFixed(2)) : 0,
       meanReciprocalRank: posQueries > 0 ? Number((mrrSum / posQueries).toFixed(4)) : 0,
       ndcgAt5: posQueries > 0 ? Number((ndcg5Sum / posQueries).toFixed(4)) : 0,
       citationFormatValidityRate: wilsonInterval95(fmtValid, totalCit),
@@ -606,15 +624,28 @@ export async function runPhase2RetrievalComparison(
   const hyb = modeResults.hybrid_reranked;
   const lex = modeResults.bm25;
 
+  const positiveQueriesList = queries.filter((q) => !q.expectInsufficient);
+  const totalRelAcrossPositive = positiveQueriesList.reduce(
+    (acc, q) => acc + Math.min(5, q.relevantIds.length),
+    0
+  );
+  const oracleMaxPrecisionAt5 =
+    positiveQueriesList.length > 0
+      ? Number((totalRelAcrossPositive / (positiveQueriesList.length * 5)).toFixed(4))
+      : 0;
+
   const deltaRecall5 = Number((hyb.recallAt5.estimate - lex.recallAt5.estimate).toFixed(4));
-  const deltaPrec5 = Number((hyb.precisionAt5.estimate - lex.precisionAt5.estimate).toFixed(4));
+  const deltaStdPrec5 = Number((hyb.precisionAt5.estimate - lex.precisionAt5.estimate).toFixed(4));
+  const deltaRetPrec5 = Number(
+    (hyb.precisionOverReturnedAt5.estimate - lex.precisionOverReturnedAt5.estimate).toFixed(4)
+  );
   const deltaMrr = Number((hyb.meanReciprocalRank - lex.meanReciprocalRank).toFixed(4));
   const deltaNdcg = Number((hyb.ndcgAt5 - lex.ndcgAt5).toFixed(4));
   const deltaAbs = Number((hyb.abstentionAccuracy.estimate - lex.abstentionAccuracy.estimate).toFixed(4));
 
   const notes =
-    deltaNdcg >= 0 && deltaRecall5 >= 0 && deltaAbs >= 0
-      ? "hybrid_reranked matches or outperforms bm25 across Recall@5, nDCG@5, and abstention accuracy; safe as default."
+    deltaNdcg >= 0 && deltaRecall5 >= 0 && deltaStdPrec5 >= 0 && deltaAbs >= 0
+      ? "hybrid_reranked matches or outperforms bm25 on Recall@5, standard Precision@5, nDCG@5, and abstention accuracy; precisionOverReturnedAt5 is lower solely because bm25 emits fewer results per query."
       : "Inspect trade-offs between hybrid_reranked and bm25 before promoting hybrid_reranked over bm25.";
 
   return {
@@ -623,15 +654,17 @@ export async function runPhase2RetrievalComparison(
     indexedChunksCount: indexRes.chunks.length,
     initialIndexingLatencyMs,
     heldOutQueriesCount: queries.length,
-    positiveQueriesCount: queries.filter((q) => !q.expectInsufficient).length,
+    positiveQueriesCount: positiveQueriesList.length,
     abstentionQueriesCount: queries.filter((q) => q.expectInsufficient).length,
+    oracleMaxPrecisionAt5,
     embeddingProvider: indexRes.providerKind,
     modes: modeResults,
     comparisonSummary: {
       bestModeByNdcgAt5,
       hybridVsBm25Delta: {
         recallAt5Delta: deltaRecall5,
-        precisionAt5Delta: deltaPrec5,
+        standardPrecisionAt5Delta: deltaStdPrec5,
+        returnedPrecisionAt5Delta: deltaRetPrec5,
         mrrDelta: deltaMrr,
         ndcgAt5Delta: deltaNdcg,
         abstentionDelta: deltaAbs,

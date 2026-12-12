@@ -475,3 +475,59 @@ export interface StorageStats {
   lastSuccessfulSyncAt: string | null;
   totalIngestionRuns: number;
 }
+
+export type AgentExecutionMode = "deterministic_rag" | "adk_single_agent" | "adk_multi_agent";
+
+export interface AgentObservatoryToolCall {
+  callId: string;
+  agentName: string;
+  toolName: string;
+  argsSummary: Record<string, unknown>;
+  status: "allowed" | "blocked_guardrail" | "blocked_approval" | "error";
+  durationMs: number;
+  startedAt: string;
+  resultSummary: string;
+  blockedReason?: string;
+}
+
+export interface AgentObservatoryStep {
+  agentName: string;
+  role: string;
+  status: "completed" | "abstained" | "blocked" | "fallback" | "error";
+  startedAt: string;
+  durationMs: number;
+  model: string;
+  provider: "google_adk_gemini" | "adk_deterministic_tools" | "deterministic_fallback";
+  decisionSummary: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedUsd: number;
+}
+
+export interface AgentObservatoryReport {
+  runId: string;
+  mode: AgentExecutionMode;
+  objective: string;
+  status: "completed" | "insufficient_evidence" | "approval_required" | "blocked" | "fallback";
+  startedAt: string;
+  completedAt: string;
+  totalLatencyMs: number;
+  model: string;
+  provider: "google_adk_gemini" | "adk_deterministic_tools" | "deterministic_fallback";
+  executionOrigin: "live_gemini_adk" | "offline_adk_tools_fallback";
+  fallbackDisclosure?: string;
+  errors: string[];
+  approvalRequired: boolean;
+  approvalPrompt?: string;
+  guardrailsTriggered: string[];
+  tokenUsage: {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedUsd: number;
+  };
+  agents: AgentObservatoryStep[];
+  toolCalls: AgentObservatoryToolCall[];
+  researchReport: ResearchReport;
+  strategicBriefing: string;
+  recommendedActions: string[];
+}

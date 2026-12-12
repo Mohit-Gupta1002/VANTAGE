@@ -1,16 +1,16 @@
 # VANTAGE 2.0 — Development Roadmap (Phases 2–5)
 
-Phase 1 established the live ingestion engine, SQLite/JSON persistence, SSRF/sanitization guardrails, deterministic BM25 retrieval baseline, explainable personal-fit ranking, and benchmark evaluation harness.
+Phase 1 established live ingestion, SQLite/JSON persistence, SSRF/sanitization guardrails, deterministic BM25 retrieval, explainable ranking, and the benchmark harness. Phase 2 delivered persistent chunking, cached embeddings, hybrid RRF + deterministic reranking, grounded claim synthesis with deterministic fallback, research execution traces, single-user auth boundaries, Playwright browser verification, and a 113-record 4-way benchmark.
 
-Phases 2–5 below document planned future capabilities and their prepared Phase 1 extension contracts (`src/lib/architecture/extensions.ts`, `src/lib/research/retrieverInterface.ts`).
+Phases 3–5 below document upcoming capabilities and their prepared extension contracts (`src/lib/architecture/extensions.ts`).
 
 ---
 
-## Phase 2 — Advanced Retrieval
-- **Hybrid Search**: Combine Phase 1 Okapi BM25 (`src/lib/research/bm25.ts`) with dense vector embeddings (`EmbeddingProvider` + `VectorIndexAdapter`) via Reciprocal Rank Fusion (RRF).
-- **Cross-Encoder Reranking**: Implement `RerankerProvider` to re-score top-25 hybrid candidates for query-opportunity alignment.
-- **Grounded RAG Synthesis**: Synthesize multi-source briefs strictly constrained to retrieved `evidenceExcerpts` with sentence-level citation checks.
-- **Expanded Evaluation**: Scale benchmark corpus to $n \ge 100$ manually audited opportunities and add NDCG@10, faithfulness, and citation precision metrics.
+## Phase 2 — Advanced Retrieval (Completed in v0.2)
+- **Chunk Indexing & Embedding Cache**: Metadata-aware section chunking (`src/lib/rag/chunker.ts`) and SHA-256 cached vector persistence in SQLite `document_chunks` / `embedding_cache`.
+- **Hybrid Search & Reranking**: Dual BM25 + dense vector similarity search combined via Reciprocal Rank Fusion (`k = 60`) and multi-signal reranking (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`).
+- **Grounded Synthesis & Trace UI**: Optional Gemini (`gemini-2.5-flash` / `text-embedding-004`) with deterministic extractive/local-semantic fallback disclosure, chunk-verified claims, Research Evidence Panel, and latency/cost telemetry.
+- **Expanded Evaluation**: Scaled benchmark corpus to $n = 113$ manually audited records and 20 held-out queries comparing all 4 retrieval modes (`Recall@K`, `Precision@K`, `MRR`, `nDCG@5`, citation format/correctness/support, abstention, latency, cost).
 
 ## Phase 3 — Agentic Intelligence
 - **Google ADK Integration**: Implement specialized research, eligibility-verification, and intersection-discovery agents (`AdkAgentSpec`).

@@ -4,16 +4,16 @@ VANTAGE is a strategic opportunity intelligence workstation that ingests, normal
 
 ---
 
-## 1. Phase 1 Upgrade Highlights (Before vs. After)
+## 1. Upgrade Highlights (v0.1 → v0.2 Phases 1 & 2)
 
-| Capability | Before (MVP v0.1) | After (Phase 1 v0.2) |
+| Capability | Before (MVP v0.1) | After (v0.2 Phases 1 & 2) |
 |---|---|---|
 | **Data Sources** | Static hardcoded arrays in `src/lib/data/seed.ts` | **8 verified live public adapters** (`Devpost`, `Grants.gov`, `Confs.tech`, `Remotive`, `Arbeitnow`, `arXiv`, `Hugging Face Daily Papers`, `Hacker News Algolia`) |
-| **Persistence** | Ephemeral in-memory `SAVED_OPPORTUNITIES_STORE` array | **SQLite (`node:sqlite` WAL mode)** with atomic JSON fallback (`JsonFileIntelligenceStore`) & clean `IntelligenceStore` interface |
-| **Research Engine** | Naive `.includes()` + unrelated top-3 fallback + `isDemo: true` | **Deterministic BM25 lexical ranker**, multi-filter retrieval, traceable source URLs/excerpts, and honest `insufficient` abstention |
+| **Persistence & Index** | Ephemeral in-memory `SAVED_OPPORTUNITIES_STORE` array | **SQLite (`node:sqlite` WAL)** persisting opportunities, signals, health, runs, `document_chunks`, and `embedding_cache` (+ atomic JSON fallback) |
+| **Research Engine & RAG** | Naive `.includes()` + unrelated top-3 fallback + `isDemo: true` | **Hybrid RAG (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`)**, metadata-aware chunking, cached embeddings (`Gemini` or local deterministic fallback), grounded claim verification, execution traces, and `insufficient` abstention |
 | **Scoring & Ranking** | Fixed 6-dimension score + basic skill string match | Independent **Opportunity Quality** (25/20/15/15/15/10) + **Personal Fit** across skills, eligibility (satisfied vs unknown), deadline urgency, geography, capital & Work DNA |
-| **Security & Reliability** | Unvalidated `any` payloads, no network guardrails, unprotected routes | SSRF-hardened `safeFetch()` (HTTPS + host allowlist + DNS private-IP check + manual redirect checks), prompt-injection sanitization, token/rate-limited `/api/ingestion/run`, structured redacted JSON logs |
-| **Evaluation & CI** | 4 inline mock assertions | Curated benchmark dataset, Wilson 95% CI evaluation suite (`npm run test:eval`), 8 `node:test` regression tests, ESLint clean, GitHub Actions CI |
+| **Security & Auth** | Unvalidated `any` payloads, no network guardrails, unprotected routes | Single-user fail-closed auth boundary (`/api/auth/session`, timing-safe token & HMAC cookie), SSRF-hardened `safeFetch()`, prompt-injection sanitization, strict CI `npm audit --audit-level=high` |
+| **Evaluation & UI** | 4 inline mock assertions | **113-record 4-way benchmark** (`npm run test:eval`), **12 `node:test` suites**, Playwright browser/mobile QA (`npm run verify:browser`), and **Research Evidence Panel** |
 
 ---
 
@@ -68,9 +68,10 @@ npm run start
 | `npm run lint` | ESLint across all app, API, and library files |
 | `npm test` | Automated unit & regression suite (`tests/vantage.test.ts`) |
 | `npm run test:engine` | Core scoring backward-compatibility test suite |
-| `npm run test:eval` | Benchmark evaluation harness (Recall@K, MRR, citation validity, dedup, deadlines) |
+| `npm run test:eval` | Phase 1 & Phase 2 4-way retrieval benchmark (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`) |
 | `npm run build` | Next.js 16 production build |
-| `npm run verify:api` | Live HTTP smoke tests against running server (`VANTAGE_BASE_URL` defaults to `http://localhost:3000`) |
+| `npm run verify:api` | Live HTTP & auth boundary smoke tests (`VANTAGE_BASE_URL` defaults to `http://localhost:3000`) |
+| `npm run verify:browser` | End-to-end Playwright UI, Research Evidence Panel, keyboard & responsive checks |
 
 ---
 
@@ -83,7 +84,8 @@ npm run start
 | `POST` | `/api/opportunities/discover` | Filter, BM25-search, and rank opportunities with personal fit & explanation panels |
 | `GET` | `/api/opportunities/[id]` | Detailed opportunity dossier enriched with personal fit |
 | `POST` | `/api/opportunities/[id]/evaluate` | Re-evaluate opportunity with custom dimension weights or profile |
-| `POST` | `/api/research` | Evidence-grounded BM25 research report with traceable URLs & honest `insufficient` abstention |
+| `GET` | `/api/auth/session` | Workstation auth status & unlock (`POST` sets HMAC-SHA256 HttpOnly cookie, `DELETE` locks) |
+| `POST` | `/api/research` | Hybrid RAG (`bm25 \| semantic \| hybrid_rrf \| hybrid_reranked`) report, claim citations & execution trace |
 | `POST` | `/api/intersections` | Cross-domain convergence synthesis enriched by live signals |
 | `POST` | `/api/scenarios` | Exploratory multi-horizon scenario matrices (explicitly labeled as non-live models) |
 | `GET` / `POST` | `/api/my-opportunities` | Persisted action tracker records |
@@ -94,22 +96,21 @@ npm run start
 
 ---
 
-## 6. Measured Phase 1 Verification & Security Status
+## 6. Measured Phase 2 Verification & Security Status
 
-- **Dependency Security (`npm audit`)**: `0` vulnerabilities across 368 packages (upgraded to `next@^16.5.1` and `eslint-config-next@^16.5.1`).
-- **Live Source Ingestion**: `8 / 8` public adapters verified (`119` unique opportunities + `29–30` live signals persisted in `./data/vantage.db`; `154` duplicates skipped on immediate re-sync).
-- **Automated Checks**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`8/8` passed), `scripts/test-engine.mjs` (`4/4` passed), `next build` (`14` routes built).
-- **Benchmark (`npm run test:eval`)**: `Recall@3 = 0.9000` (95% CI `[0.5958, 0.9821]`, $n=10$), `Recall@5 = 0.9000`, `MRR = 1.0000` ($n=8$), `False-Positive Abstention = 1.0000` ($n=2$), `Citation Validity = 1.0000` ($n=15$), `Duplicate Detection = 1.0000` ($n=4$), `Deadline Extraction = 1.0000` ($n=6$), `Average Query Latency = 1.5 ms`.
+- **Dependency Security (`npm audit --audit-level=high`)**: `0` vulnerabilities; CI security gate runs without `|| true`.
+- **Live Source Ingestion & Indexing**: `8 / 8` public adapters verified; ingested live records automatically chunked & indexed (`518` live chunks persisted in `./data/vantage.db`).
+- **Automated Checks**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`12/12` passed), `scripts/test-engine.mjs` (`4/4` passed), `next build` (`15` routes built), `verify:api` & Playwright `verify:browser` passed.
+- **Phase 2 4-Way Benchmark ($n=113$ Corpus, $n=20$ Held-Out Queries)**: `hybrid_rrf` achieved highest `Recall@5 = 0.9167` & `nDCG@5 = 0.9264`; `hybrid_reranked` (default) achieved `Recall@5 = 0.8889` (`+0.0278` over `bm25`), `nDCG@5 = 0.9073` (`+0.0258` over `bm25`), `Precision@5 = 0.6154`, `Abstention = 1.0000` ($n=5$), and `Citation Support = 1.0000` ($n=101$). See [EVALUATION.md](./EVALUATION.md) for complete intervals and trade-off analysis.
 
 ---
 
-## 7. Known Limitations (Phase 1)
+## 7. Known Limitations
 
-- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks (e.g., Vercel serverless functions) will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via the `IntelligenceStore` interface.
-- **Lexical Retrieval Baseline**: Phase 1 uses deterministic Okapi BM25 rather than vector embeddings; semantic synonyms without shared tokens require Phase 2 hybrid retrieval.
-- **Source Coverage Gaps**: None of the 8 free public adapters natively index Indian government startup grants or dedicated Bengaluru company AI internship boards; queries targeting those niches honestly return `insufficient` or `partial` evidence until dedicated feeds are added.
-- **Heuristic Eligibility Parsing**: Source APIs often omit structured eligibility constraints; VANTAGE marks unstated requirements in `eligibilityUnknown` rather than inferring them.
-- **Curated Modules**: `HistoricalView`, `FutureScenariosView`, and `IntersectionLabView` domain shifts remain curated/heuristic baselines (with live signal enrichment in `IntersectionLabView`).
+- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via `IntelligenceStore`.
+- **Offline Semantic Hash vs Cloud Neural Embeddings**: When `GEMINI_API_KEY` is unset, vector search uses deterministic local semantic feature hashing (`vantage-local-semantic-hash-v1`) and synthesis uses extractive claim quoting (both explicitly disclosed in `executionTrace.fallbackDisclosure`). Dense semantic recall of distant paraphrases improves further when `GEMINI_API_KEY` is supplied.
+- **Hybrid Precision-Recall Trade-off**: `bm25` still holds slightly higher `Precision@5` (`0.6889` vs `0.6154`) due to sparser result emission; users can toggle between `hybrid_reranked`, `hybrid_rrf`, `semantic`, and `bm25` directly in the Research Modal.
+- **Curated Modules**: `HistoricalView`, `FutureScenariosView`, and `IntersectionLabView` baseline syntheses remain curated/heuristic (with live signal enrichment in `IntersectionLabView`).
 
 ---
 

@@ -8,7 +8,7 @@
 - **Unbounded fallback research**: `executeResearchQuery()` performed naive `.includes()` matching and silently fell back to returning the first 3 seed signals even when zero signals matched the query.
 - **No external ingestion**: No adapters, no URL canonicalization, no deduplication, no deadline expiration tracking, and no SSRF/sanitization guardrails.
 
-### New Architecture (v0.2 Phase 1)
+### New Architecture (v0.2 Phase 1 & Phase 2 Hybrid RAG)
 ```
 Public Sources (8 Allowlisted HTTPS APIs / Feeds)
    │
@@ -17,13 +17,21 @@ Source Adapters (src/lib/ingestion/adapters/*)
    │
    ▼  sanitizeExternalText() + normalizeOpportunity() + deduplicateOpportunities()
 Persistence Layer (IntelligenceStore -> SQLite WAL / Atomic JSON Fallback)
+   │   ├── opportunities, signals, source_health, ingestion_runs, profile, user_opportunities
+   │   └── document_chunks & embedding_cache (Phase 2 persistent vector & chunk tables)
    │
-   ├──► BM25 Lexical Research Engine (src/lib/research/bm25.ts + index.ts)
+   ├──► Post-Ingestion Metadata-Aware Chunking & Cached Embeddings (src/lib/rag/chunker.ts + embeddings.ts)
+   ├──► Phase 2 Hybrid RAG Pipeline (src/lib/research/index.ts + src/lib/rag/*)
+   │      ├── Lexical BM25 (Okapi BM25 field-weighted baseline)
+   │      ├── Dense Vector Search (searchVectorChunks: Gemini text-embedding-004 or LocalSemanticHash)
+   │      ├── Reciprocal Rank Fusion (fuseWithRRF, k=60)
+   │      ├── Deterministic Multi-Signal Reranker (rerankCandidates)
+   │      └── Grounded Claim Synthesizer (synthesizeGroundedClaims + verifyClaimsAgainstChunks)
    ├──► Deterministic Quality + Personal Fit Ranker (src/lib/scoring.ts)
-   └──► App Router REST APIs (/api/dashboard, /api/opportunities/*, /api/research, /api/ingestion/*)
+   └──► App Router REST APIs (/api/auth/session, /api/dashboard, /api/opportunities/*, /api/research, /api/ingestion/*)
            │
            ▼
-        Workstation UI (LIVE / CACHED / EXPIRED / DEMO differentiation + Explanation Panel)
+        Workstation UI (LIVE/CACHED/EXPIRED/DEMO badges + Research Evidence Panel + Execution Trace)
 ```
 
 ---
@@ -58,18 +66,37 @@ Persistence Layer (IntelligenceStore -> SQLite WAL / Atomic JSON Fallback)
 
 ---
 
-## 4. Technology Choices
+## 4. Phase 2 Retrieval & Grounded Synthesis (`src/lib/rag/` + `src/lib/research/index.ts`)
+
+1. **Metadata-Aware Chunker (`src/lib/rag/chunker.ts`)**: Splits persisted opportunities and signals into section-tagged chunks (`overview`, `evidence`, `eligibility`, `action`) carrying structured metadata headers and SHA-256 `contentHash` digests for incremental re-indexing.
+2. **Embedding Provider Abstraction & Cache (`src/lib/rag/embeddings.ts`)**:
+   - Primary: `GeminiEmbeddingProvider` (`text-embedding-004` when `GEMINI_API_KEY` is configured server-side).
+   - Fallback: `LocalSemanticHashEmbeddingProvider` (deterministic 256-dim unigram + domain concept anchor + character trigram hashing, zero API cost).
+   - `CachedEmbeddingService` caches vectors per `(model_id, text_hash)` in SQLite `embedding_cache` (or JSON `embeddingCache`).
+3. **Hybrid Retrieval, Fusion & Reranking (`src/lib/rag/vectorIndex.ts`, `reranker.ts`)**:
+   - `POST /api/research` supports four explicit retrieval modes: `bm25`, `semantic`, `hybrid_rrf`, and `hybrid_reranked` (default).
+   - `fuseWithRRF()` combines lexical BM25 and dense cosine chunk hits via Reciprocal Rank Fusion ($k = 60$).
+   - `rerankCandidates()` applies deterministic title/metadata query coverage, dual-retriever consensus bonuses, freshness penalties/bonuses, and tail noise filtering.
+4. **Evidence-Grounded Synthesis & Citation Verifier (`src/lib/rag/synthesizer.ts`)**:
+   - Optional `gemini-2.5-flash` grounded claim generation constrained strictly to retrieved `CHUNK_ID` excerpts, falling back transparently to deterministic extractive claims when `GEMINI_API_KEY` is unset or unavailable.
+   - `verifyClaimsAgainstChunks()` strips any claim or cited chunk ID not present in the retrieved candidate set.
+   - When total matched evidence is zero, synthesis enters `abstained` mode (`evidenceStatus: "insufficient"`, `0` claims).
+
+---
+
+## 5. Technology Choices
 
 | Layer | Choice | Rationale |
 |---|---|---|
 | Runtime | Node.js 24 (`node:sqlite`, `--experimental-strip-types`) | Zero native C++ build dependencies (`node-gyp` avoided), fast local SQLite WAL, native TS test execution |
-| Retrieval Baseline | Pure TS Okapi BM25 (`BM25Ranker`) | Deterministic, zero-cost, explainable lexical ranking with sub-5ms query latency |
+| Retrieval & RAG | Okapi BM25 + SQLite `document_chunks` / `embedding_cache` + RRF ($k=60$) + Deterministic Reranker | Measurable hybrid uplift over lexical baseline with persistent caching, sub-15ms offline latency, and zero mandatory cloud infra |
+| Optional AI Synthesis | Server-only `GEMINI_API_KEY` (`text-embedding-004`, `gemini-2.5-flash`) with deterministic fallback | Zero client key exposure, automatic fallback disclosures, verified chunk-level citations |
 | Framework | Next.js 16 App Router + TypeScript 5 Strict | Preserves existing UI workstation while enabling server-only storage/ingestion boundaries |
-| Security | Custom `safeFetch` + `sanitizeExternalText` + `timingSafeEqual` | Eliminates SSRF, DNS rebinding, unsafe redirects, and untrusted HTML/prompt-injection vectors |
+| Security | Custom `safeFetch` + `sanitizeExternalText` + HMAC Cookie/Token Auth + `timingSafeEqual` | Eliminates SSRF, DNS rebinding, unsafe redirects, unauthenticated mutations, and prompt-injection vectors |
 
 ---
 
-## 5. Extension Points for Phases 2–5 (`src/lib/architecture/extensions.ts` & `src/lib/research/retrieverInterface.ts`)
+## 6. Extension Points for Phases 3–5 (`src/lib/architecture/extensions.ts` & `src/lib/research/retrieverInterface.ts`)
 
 Clean TypeScript interfaces are already defined for future integration:
 - **Retrieval**: `IntelligenceRetriever`, `EmbeddingProvider`, `VectorIndexAdapter` (RedisVL / pgvector), `RerankerProvider`.

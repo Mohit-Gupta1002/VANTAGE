@@ -17,19 +17,25 @@ Implemented in `src/lib/security/sanitize.ts`:
 - Neutralizes common LLM prompt-injection delimiters (`<|im_start|>`, `<|system|>`, `[INST]`, `ignore previous instructions`) before storage or future LLM consumption.
 - Enforces bounded string lengths and array caps across both ingestion adapters and user-facing `POST`/`PUT`/`PATCH` routes.
 
-### C. Ingestion Endpoint Protection & Rate Limiting
-Implemented in `src/lib/security/auth.ts`:
+### C. Single-User Workstation & Ingestion Authorization
+Implemented in `src/lib/security/auth.ts` and `src/app/api/auth/session/route.ts`:
+- **Private Data & Mutation Routes** (`/api/profile`, `/api/my-opportunities`, `/api/my-opportunities/[id]`, `/api/opportunities/discover`, `/api/opportunities/[id]`, `/api/opportunities/[id]/evaluate`):
+  - Enforced by `verifyWorkstationAuthorization()`.
+  - When `VANTAGE_ADMIN_TOKEN` / `VANTAGE_INGEST_TOKEN` is set, or in `NODE_ENV=production` even if unset (fail-closed), requests must supply either `Authorization: Bearer <token>`, `x-vantage-token: <token>` (`crypto.timingSafeEqual`), or an HMAC-SHA256 signed `HttpOnly` `SameSite=Lax` cookie (`vantage_session`) minted via `POST /api/auth/session`.
+  - Unauthenticated `GET /api/dashboard` redacts private profile metadata (`profileSummary: null`) while preserving public opportunity intelligence.
+  - Local `development` on loopback (`localhost` / `127.0.0.1`) without `VANTAGE_ADMIN_TOKEN` keeps single-user workstation iteration seamless while rejecting non-loopback `Host` headers.
 - **`POST /api/ingestion/run`**:
-  - In `production` (`NODE_ENV=production`), requires `VANTAGE_INGEST_TOKEN` via `Authorization: Bearer <token>` or `x-vantage-ingest-token` verified with `crypto.timingSafeEqual()`.
-  - In local `development` when `VANTAGE_INGEST_TOKEN` is unset, allows loopback-only (`localhost` / `127.0.0.1`) UI triggers and rejects external hosts.
+  - Enforced by `verifyIngestAuthorization()` (`VANTAGE_INGEST_TOKEN` or fallback to `VANTAGE_ADMIN_TOKEN`, timing-safe check).
   - Sliding-window rate limit: max 4 ingestion runs per minute per client (`429 Too Many Requests` with `Retry-After`).
 - **`POST /api/research`**:
   - Sliding-window rate limit: max 30 queries per minute per client.
-  - Input length validated (2–300 chars) and sanitized.
+  - Input length validated (2–300 chars) and sanitized; `retrievalMode` strictly checked against allowlist (`bm25 | semantic | hybrid_rrf | hybrid_reranked`).
+  - `GEMINI_API_KEY` stays strictly server-side; client bundles never receive AI keys.
 
-### D. Secret Handling & Structured Logging
-Implemented in `src/lib/logging/logger.ts`:
+### D. Secret Handling, Citation Verification & Structured Logging
+Implemented in `src/lib/logging/logger.ts` and `src/lib/rag/synthesizer.ts`:
 - All server secrets remain strictly server-side (no `NEXT_PUBLIC_*` secret keys).
+- `verifyClaimsAgainstChunks()` treats LLM outputs as untrusted: any fabricated `chunkId` not matching an actually retrieved chunk is dropped before serialization to the client.
 - `logEvent()` emits structured JSON logs while automatically redacting keys matching `token`, `secret`, `key`, `password`, `authorization`, `cookie`, `database_url`, and inline `Bearer ...` or URL credential strings.
 
 ### E. Fault Isolation, Timeouts & Bounded Retries
@@ -41,5 +47,5 @@ Implemented in `src/lib/logging/logger.ts`:
 ## 2. Dependency Security Verification
 
 - **Baseline Audit (`next@16.4.3`)**: `npm audit` identified **9 vulnerabilities** (1 critical in `cross-spawn`, 7 moderate in `next` `<=16.4.4`, 2 moderate in `minimatch` under `@typescript-eslint`).
-- **Remediation**: Safely upgraded `next` and `eslint-config-next` to `^16.5.1` and ran `npm audit fix` (without `--force`).
-- **Post-Upgrade Audit (`next@16.5.1`)**: `npm audit` reports **0 vulnerabilities** across 368 packages.
+- **Remediation**: Upgraded `next` and `eslint-config-next` to `^16.5.1` and removed the unconditional `|| true` from CI `npm audit --audit-level=high` in `.github/workflows/ci.yml` so high/critical vulnerabilities fail CI builds.
+- **Post-Upgrade Audit (`next@16.5.1`)**: `npm audit --audit-level=high` reports **0 vulnerabilities**.

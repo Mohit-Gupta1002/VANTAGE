@@ -1,22 +1,17 @@
-# VANTAGE 2.0 — Development Roadmap (Phases 2–5)
+# VANTAGE 2.0 — Development Roadmap (Phases 3–5)
 
-Phase 1 established live ingestion, SQLite/JSON persistence, SSRF/sanitization guardrails, deterministic BM25 retrieval, explainable ranking, and the benchmark harness. Phase 2 delivered persistent chunking, cached embeddings, hybrid RRF + deterministic reranking, grounded claim synthesis with deterministic fallback, research execution traces, single-user auth boundaries, Playwright browser verification, and a 113-record 4-way benchmark.
+Phase 1 established live ingestion, SQLite/JSON persistence, SSRF/sanitization guardrails, deterministic BM25 retrieval, explainable ranking, and the benchmark harness. Phase 2 delivered persistent chunking, cached embeddings, Hybrid RRF (`hybrid_rrf` justified default), separated citation-reference vs. claim-support verification, and a 125-record benchmark. Phase 3 delivered Google ADK orchestration, bounded specialized agents, Model Context Protocol tools, Agent Execution Observatory UI, and 3-way evaluation.
 
-Phases 3–5 below document upcoming capabilities and their prepared extension contracts (`src/lib/architecture/extensions.ts`).
+Phases 4–5 below document upcoming capabilities (NOT yet implemented) and their prepared extension contracts (`src/lib/architecture/extensions.ts`).
 
 ---
 
-## Phase 2 — Advanced Retrieval (Completed in v0.2)
-- **Chunk Indexing & Embedding Cache**: Metadata-aware section chunking (`src/lib/rag/chunker.ts`) and SHA-256 cached vector persistence in SQLite `document_chunks` / `embedding_cache`.
-- **Hybrid Search & Reranking**: Dual BM25 + dense vector similarity search combined via Reciprocal Rank Fusion (`k = 60`) and multi-signal reranking (`bm25`, `semantic`, `hybrid_rrf`, `hybrid_reranked`).
-- **Grounded Synthesis & Trace UI**: Optional Gemini (`gemini-2.5-flash` / `text-embedding-004`) with deterministic extractive/local-semantic fallback disclosure, chunk-verified claims, Research Evidence Panel, and latency/cost telemetry.
-- **Expanded Evaluation**: Scaled benchmark corpus to $n = 113$ manually audited records and 20 held-out queries comparing all 4 retrieval modes (`Recall@K`, `Precision@K`, `MRR`, `nDCG@5`, citation format/correctness/support, abstention, latency, cost).
-
-## Phase 3 — Agentic Intelligence
-- **Google ADK Integration**: Implement specialized research, eligibility-verification, and intersection-discovery agents (`AdkAgentSpec`).
-- **MCP Tools**: Expose VANTAGE retrieval, source health, and action-tracker mutations as scoped Model Context Protocol servers (`McpToolDescriptor`).
-- **Execution Traces & Human Approval**: Persist step-by-step agent tool call traces with deterministic guardrails (`ModelArmorAdapter`) and mandatory human approval before external writes or tracker mutations.
-- **Sandboxed Code/Analysis Execution**: Execute untrusted parsing or validation scripts inside ephemeral Docker containers (`SandboxExecutionRequest`) with `networkDisabled: true`.
+## Phase 3 — Agentic Intelligence, Google ADK & MCP (Architecture Complete; Live Gemini Pending Key)
+- **Google ADK Service (`adk_service/`)**: FastAPI microservice integrating `google-adk` (`LlmAgent`, `SequentialAgent`, `App`, `Runner`, `InMemorySessionService`, `RunConfig(max_llm_calls=10)`).
+- **Specialized Agents + Single-Agent Baseline**: `opportunity_discovery_agent`, `research_intelligence_agent`, `evidence_critic_agent`, `personal_fit_agent`, `vantage_orchestrator`, and `vantage_single_agent`.
+- **MCP Integration**: `@modelcontextprotocol/sdk` + Zod (`scripts/mcp-server.mjs`, `/api/internal/mcp`) exposing 7 read-only tools plus approval-gated `propose_save_opportunity`.
+- **Security & Observatory UI**: `before_tool_callback` / `after_tool_callback`, `ModelArmorInspector`, loop & tool-call limits, AI budget caps, and real-time Agent Execution Observatory in `ResearchModal.tsx`.
+- *Credential Gate*: Real cloud Gemini ADK turns await configuring a server `GEMINI_API_KEY`; offline deterministic MCP orchestration and mocked ADK `pytest` suites pass cleanly.
 
 ## Phase 4 — Persistent & Graph Intelligence
 - **PostgreSQL + pgvector / Supabase**: Implement `PostgresIntelligenceStore` behind `IntelligenceStore` for multi-instance cloud persistence.

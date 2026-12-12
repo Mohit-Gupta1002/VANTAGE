@@ -62,4 +62,4 @@ jobs:
         run: python -m pip install -r adk_service/requirements.txt
 
       - name: Run Python Google ADK pytest suite
-        run: pytest -v adk_service/tests
+        run: python -m pytest -v adk_service/tests

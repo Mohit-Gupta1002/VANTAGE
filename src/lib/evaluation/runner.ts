@@ -8,13 +8,19 @@ import { executeResearchQuery } from "../research";
 import { getIntelligenceStore } from "../storage";
 import { JsonFileIntelligenceStore } from "../storage/jsonStore";
 import { SqliteIntelligenceStore } from "../storage/sqliteStore";
-import type { Opportunity } from "../../types/index";
+import type { Opportunity, RetrievalMode } from "../../types/index";
+import { CachedEmbeddingService, ensureChunksIndexed } from "../rag";
 import {
   BENCHMARK_QUERIES,
   BENCHMARK_RAW_OPPORTUNITIES,
   DEADLINE_EVAL_CASES,
   DUPLICATE_EVAL_PAIRS,
+  type BenchmarkQueryCase,
 } from "./benchmark";
+import {
+  EXPANDED_BENCHMARK_OPPORTUNITIES,
+  HELD_OUT_QUERIES,
+} from "./benchmarkExpanded";
 
 export interface ConfidenceInterval95 {
   estimate: number;
@@ -51,6 +57,7 @@ export interface EvaluationMetricsReport {
   expiredClassificationAccuracy: ConfidenceInterval95;
   averageQueryLatencyMs: number;
   sourceAccessibility?: SourceAccessibilityReport;
+  phase2Comparison?: Phase2RetrievalComparisonReport;
   queryDetails: Array<{
     queryId: string;
     query: string;
@@ -61,6 +68,48 @@ export interface EvaluationMetricsReport {
     evidenceStatus: string;
     latencyMs: number;
   }>;
+}
+
+export interface RetrievalModeBenchmarkMetrics {
+  mode: RetrievalMode;
+  recallAt3: ConfidenceInterval95;
+  recallAt5: ConfidenceInterval95;
+  precisionAt3: ConfidenceInterval95;
+  precisionAt5: ConfidenceInterval95;
+  meanReciprocalRank: number;
+  ndcgAt5: number;
+  citationFormatValidityRate: ConfidenceInterval95;
+  citationCorrectnessRate: ConfidenceInterval95;
+  citationSupportRate: ConfidenceInterval95;
+  abstentionAccuracy: ConfidenceInterval95;
+  averageLatencyMs: number;
+  p95LatencyMs: number;
+  totalEstimatedUsd: number;
+  cacheHits: number;
+  cacheMisses: number;
+}
+
+export interface Phase2RetrievalComparisonReport {
+  measuredAt: string;
+  corpusSize: number;
+  indexedChunksCount: number;
+  initialIndexingLatencyMs: number;
+  heldOutQueriesCount: number;
+  positiveQueriesCount: number;
+  abstentionQueriesCount: number;
+  embeddingProvider: "gemini" | "local_semantic_hash";
+  modes: Record<RetrievalMode, RetrievalModeBenchmarkMetrics>;
+  comparisonSummary: {
+    bestModeByNdcgAt5: RetrievalMode;
+    hybridVsBm25Delta: {
+      recallAt5Delta: number;
+      precisionAt5Delta: number;
+      mrrDelta: number;
+      ndcgAt5Delta: number;
+      abstentionDelta: number;
+    };
+    notes: string;
+  };
 }
 
 /**
@@ -135,6 +184,7 @@ export async function probeLiveSourceAccessibility(maxUrls = 10): Promise<Source
 
 export async function runEvaluationSuite(options?: {
   probeAccessibility?: boolean;
+  includePhase2?: boolean;
 }): Promise<EvaluationMetricsReport> {
   const store = new SqliteIntelligenceStore(":memory:");
   const nowIso = "2026-12-12T12:00:00.000Z";
@@ -311,6 +361,10 @@ export async function runEvaluationSuite(options?: {
     ? await probeLiveSourceAccessibility(8)
     : undefined;
 
+  const phase2Comparison = options?.includePhase2
+    ? await runPhase2RetrievalComparison()
+    : undefined;
+
   return {
     measuredAt: new Date().toISOString(),
     benchmarkOpportunitiesCount: normalizedOpps.length,
@@ -328,6 +382,261 @@ export async function runEvaluationSuite(options?: {
     expiredClassificationAccuracy: wilsonInterval95(expiredChecksCorrect, storedAll.length),
     averageQueryLatencyMs: Number((totalLatency / BENCHMARK_QUERIES.length).toFixed(2)),
     sourceAccessibility,
+    phase2Comparison,
     queryDetails,
+  };
+}
+
+function computeBinaryNdcgAtK(retrievedIds: string[], relevantSet: Set<string>, k: number): number {
+  if (relevantSet.size === 0) return 0;
+  let dcg = 0;
+  const limit = Math.min(k, retrievedIds.length);
+  for (let i = 0; i < limit; i++) {
+    if (relevantSet.has(retrievedIds[i])) {
+      dcg += 1 / Math.log2(i + 2);
+    }
+  }
+  let idcg = 0;
+  const idealCount = Math.min(k, relevantSet.size);
+  for (let i = 0; i < idealCount; i++) {
+    idcg += 1 / Math.log2(i + 2);
+  }
+  return idcg > 0 ? dcg / idcg : 0;
+}
+
+/**
+ * Evaluates all 4 Phase 2 retrieval modes (bm25, semantic, hybrid_rrf, hybrid_reranked)
+ * across the 115-record audited corpus and 20-query held-out benchmark.
+ */
+export async function runPhase2RetrievalComparison(
+  queries: BenchmarkQueryCase[] = HELD_OUT_QUERIES
+): Promise<Phase2RetrievalComparisonReport> {
+  const store = new SqliteIntelligenceStore(":memory:");
+  const nowIso = "2026-12-12T12:00:00.000Z";
+
+  const normIdToBmId = new Map<string, string>();
+  const oppByNormId = new Map<string, Opportunity>();
+  const normalizedOpps: Opportunity[] = [];
+
+  for (const raw of EXPANDED_BENCHMARK_OPPORTUNITIES) {
+    const norm = normalizeOpportunity(raw, nowIso);
+    if (norm) {
+      normalizedOpps.push(norm);
+      normIdToBmId.set(norm.id, raw.benchmarkId);
+      oppByNormId.set(norm.id, norm);
+    }
+  }
+
+  await store.upsertOpportunities(normalizedOpps);
+  await store.markExpiredOpportunities(nowIso);
+
+  // Measure one-time chunking + embedding indexing across the 115-record corpus
+  const indexStart = performance.now();
+  const embService = new CachedEmbeddingService(store);
+  const indexRes = await ensureChunksIndexed(
+    normalizedOpps.filter((o) => !o.isExpired),
+    [],
+    store,
+    embService
+  );
+  const initialIndexingLatencyMs = Number((performance.now() - indexStart).toFixed(2));
+
+  const retrievalModes: RetrievalMode[] = [
+    "bm25",
+    "semantic",
+    "hybrid_rrf",
+    "hybrid_reranked",
+  ];
+
+  const modeResults = {} as Record<RetrievalMode, RetrievalModeBenchmarkMetrics>;
+
+  for (const mode of retrievalModes) {
+    let r3Hits = 0;
+    let r3Total = 0;
+    let r5Hits = 0;
+    let r5Total = 0;
+    let p3Hits = 0;
+    let p3Slots = 0;
+    let p5Hits = 0;
+    let p5Slots = 0;
+    let mrrSum = 0;
+    let ndcg5Sum = 0;
+    let posQueries = 0;
+    let absOk = 0;
+    let absTotal = 0;
+
+    let fmtValid = 0;
+    let citCorrect = 0;
+    let totalCit = 0;
+    let supChecks = 0;
+    let supTotal = 0;
+
+    const latencies: number[] = [];
+    let totalUsd = 0;
+    let cacheHits = 0;
+    let cacheMisses = 0;
+
+    for (const qCase of queries) {
+      const t0 = performance.now();
+      const report = await executeResearchQuery({
+        query: qCase.query,
+        retrievalMode: mode,
+        includeExpired: false,
+        includeDemoFallback: false,
+        enableGemini: false,
+        store,
+      });
+      const elapsed = Number((performance.now() - t0).toFixed(2));
+      latencies.push(elapsed);
+
+      if (report.executionTrace) {
+        totalUsd += report.executionTrace.costEstimate.estimatedUsd;
+        cacheHits += report.executionTrace.cacheStats.hits;
+        cacheMisses += report.executionTrace.cacheStats.misses;
+      }
+
+      const matchedIds = (report.matchedOpportunities ?? []).map((m) => m.id);
+      const retrievedUrlSet = new Set(
+        matchedIds
+          .map((id) => oppByNormId.get(id)?.originalSourceUrl)
+          .filter((u): u is string => Boolean(u))
+      );
+
+      for (const src of report.sources) {
+        totalCit++;
+        if (src.url.startsWith("https://") && src.title.trim().length > 0) {
+          fmtValid++;
+        }
+        if (retrievedUrlSet.has(src.url)) {
+          citCorrect++;
+        }
+      }
+
+      for (const claim of report.claims ?? []) {
+        supTotal++;
+        const allValid =
+          claim.verified &&
+          claim.citations.length > 0 &&
+          claim.citations.every((c) => retrievedUrlSet.has(c.url));
+        if (allValid) supChecks++;
+      }
+
+      for (const ex of report.evidenceExcerpts ?? []) {
+        supTotal++;
+        const sourceOpp = oppByNormId.get(ex.id);
+        const sourceBlob = sourceOpp
+          ? `${sourceOpp.summary} ${(sourceOpp.evidenceExcerpts ?? []).join(" ")}`.toLowerCase()
+          : "";
+        if (
+          ex.excerpt.trim().length >= 10 &&
+          sourceBlob.includes(ex.excerpt.slice(0, 24).toLowerCase())
+        ) {
+          supChecks++;
+        }
+      }
+
+      const retrievedBmIds = matchedIds.map((id) => normIdToBmId.get(id) ?? id);
+
+      if (qCase.expectInsufficient) {
+        absTotal++;
+        if (report.evidenceStatus === "insufficient" && retrievedBmIds.length === 0) {
+          absOk++;
+        }
+        continue;
+      }
+
+      posQueries++;
+      const relevantSet = new Set(qCase.relevantIds);
+      const top3Ids = retrievedBmIds.slice(0, 3);
+      const top5Ids = retrievedBmIds.slice(0, 5);
+
+      const hits3 = top3Ids.filter((id) => relevantSet.has(id)).length;
+      const hits5 = top5Ids.filter((id) => relevantSet.has(id)).length;
+
+      r3Hits += hits3;
+      r3Total += relevantSet.size;
+      r5Hits += hits5;
+      r5Total += relevantSet.size;
+
+      p3Hits += hits3;
+      p3Slots += Math.max(1, top3Ids.length);
+      p5Hits += hits5;
+      p5Slots += Math.max(1, top5Ids.length);
+
+      const firstRank = retrievedBmIds.findIndex((id) => relevantSet.has(id));
+      if (firstRank >= 0) {
+        mrrSum += 1 / (firstRank + 1);
+      }
+      ndcg5Sum += computeBinaryNdcgAtK(retrievedBmIds, relevantSet, 5);
+    }
+
+    const sortedLat = [...latencies].sort((a, b) => a - b);
+    const p95Idx = Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95));
+    const avgLat =
+      latencies.length > 0
+        ? latencies.reduce((acc, v) => acc + v, 0) / latencies.length
+        : 0;
+
+    modeResults[mode] = {
+      mode,
+      recallAt3: wilsonInterval95(r3Hits, r3Total),
+      recallAt5: wilsonInterval95(r5Hits, r5Total),
+      precisionAt3: wilsonInterval95(p3Hits, p3Slots),
+      precisionAt5: wilsonInterval95(p5Hits, p5Slots),
+      meanReciprocalRank: posQueries > 0 ? Number((mrrSum / posQueries).toFixed(4)) : 0,
+      ndcgAt5: posQueries > 0 ? Number((ndcg5Sum / posQueries).toFixed(4)) : 0,
+      citationFormatValidityRate: wilsonInterval95(fmtValid, totalCit),
+      citationCorrectnessRate: wilsonInterval95(citCorrect, totalCit),
+      citationSupportRate: wilsonInterval95(supChecks, supTotal),
+      abstentionAccuracy: wilsonInterval95(absOk, absTotal),
+      averageLatencyMs: Number(avgLat.toFixed(2)),
+      p95LatencyMs: Number((sortedLat[p95Idx] ?? 0).toFixed(2)),
+      totalEstimatedUsd: Number(totalUsd.toFixed(8)),
+      cacheHits,
+      cacheMisses,
+    };
+  }
+
+  await store.close();
+
+  const bestModeByNdcgAt5 = retrievalModes.reduce((best, cur) =>
+    modeResults[cur].ndcgAt5 > modeResults[best].ndcgAt5 ? cur : best
+  , "bm25" as RetrievalMode);
+
+  const hyb = modeResults.hybrid_reranked;
+  const lex = modeResults.bm25;
+
+  const deltaRecall5 = Number((hyb.recallAt5.estimate - lex.recallAt5.estimate).toFixed(4));
+  const deltaPrec5 = Number((hyb.precisionAt5.estimate - lex.precisionAt5.estimate).toFixed(4));
+  const deltaMrr = Number((hyb.meanReciprocalRank - lex.meanReciprocalRank).toFixed(4));
+  const deltaNdcg = Number((hyb.ndcgAt5 - lex.ndcgAt5).toFixed(4));
+  const deltaAbs = Number((hyb.abstentionAccuracy.estimate - lex.abstentionAccuracy.estimate).toFixed(4));
+
+  const notes =
+    deltaNdcg >= 0 && deltaRecall5 >= 0 && deltaAbs >= 0
+      ? "hybrid_reranked matches or outperforms bm25 across Recall@5, nDCG@5, and abstention accuracy; safe as default."
+      : "Inspect trade-offs between hybrid_reranked and bm25 before promoting hybrid_reranked over bm25.";
+
+  return {
+    measuredAt: new Date().toISOString(),
+    corpusSize: normalizedOpps.length,
+    indexedChunksCount: indexRes.chunks.length,
+    initialIndexingLatencyMs,
+    heldOutQueriesCount: queries.length,
+    positiveQueriesCount: queries.filter((q) => !q.expectInsufficient).length,
+    abstentionQueriesCount: queries.filter((q) => q.expectInsufficient).length,
+    embeddingProvider: indexRes.providerKind,
+    modes: modeResults,
+    comparisonSummary: {
+      bestModeByNdcgAt5,
+      hybridVsBm25Delta: {
+        recallAt5Delta: deltaRecall5,
+        precisionAt5Delta: deltaPrec5,
+        mrrDelta: deltaMrr,
+        ndcgAt5Delta: deltaNdcg,
+        abstentionDelta: deltaAbs,
+      },
+      notes,
+    },
   };
 }

@@ -11,14 +11,18 @@
     "test": "node --import ./scripts/ts-node-register.mjs --test tests/vantage.test.ts",
     "test:engine": "node scripts/test-engine.mjs",
     "test:eval": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs",
+    "test:eval:phase3": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase3",
+    "mcp:server": "node --import ./scripts/ts-node-register.mjs scripts/mcp-server.mjs",
     "verify:api": "node scripts/verify-api.mjs",
     "verify:browser": "node scripts/verify-browser.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "lucide-react": "^1.62.0",
     "next": "^16.5.1",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",

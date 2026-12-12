@@ -1,0 +1,40 @@
+services:
+  vantage-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      VANTAGE_DB_PATH: /app/data/vantage.db
+      VANTAGE_ADMIN_TOKEN: ${VANTAGE_ADMIN_TOKEN:-change_me_local_admin_token}
+      VANTAGE_INGEST_TOKEN: ${VANTAGE_INGEST_TOKEN:-change_me_local_admin_token}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ADK_SERVICE_URL: http://vantage-adk:8001
+    volumes:
+      - vantage_data:/app/data
+    depends_on:
+      vantage-adk:
+        condition: service_healthy
+
+  vantage-adk:
+    build:
+      context: .
+      dockerfile: adk_service/Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      NODE_ENV: production
+      VANTAGE_APP_URL: http://vantage-web:3000
+      VANTAGE_ADMIN_TOKEN: ${VANTAGE_ADMIN_TOKEN:-change_me_local_admin_token}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VANTAGE_GEMINI_MODEL: ${VANTAGE_GEMINI_MODEL:-gemini-2.5-flash}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health').read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  vantage_data:

@@ -96,6 +96,7 @@ async function runBrowserVerification() {
 
     const searchInput = page.getByPlaceholder(searchPlaceholder);
     const submitBtn = page.getByRole("button", { name: "Search & Rank" });
+    const modeSelect = page.getByLabel("Retrieval Mode");
 
     for (const item of queries) {
       await searchInput.fill(item.q);
@@ -103,10 +104,21 @@ async function runBrowserVerification() {
       await page.waitForSelector(`text=Evidence-Grounded Intelligence Report: ${item.q}`, {
         timeout: 15_000,
       });
+      await page.waitForSelector('[data-testid="research-evidence-panel"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="research-execution-trace"]', { timeout: 5_000 });
       const modalText = await page.locator("div.fixed.inset-0").innerText();
       assert.match(modalText, item.expectedBadge, `Query "${item.q}" badge mismatch`);
-      console.log(`✓ Browser Research Query verified: "${item.q}"`);
+      assert.match(modalText, /Research Evidence & Grounded Claims/i, "Evidence panel header missing");
+      assert.match(modalText, /Research Execution Trace/i, "Execution trace panel missing");
+      console.log(`✓ Browser Research Query + Evidence Panel verified: "${item.q}"`);
     }
+
+    // Verify retrieval mode selector works cleanly in browser (switch to bm25 & re-query)
+    await modeSelect.selectOption("bm25");
+    await searchInput.fill("AI hackathon");
+    await submitBtn.click();
+    await page.waitForSelector("text=Method: bm25", { timeout: 10_000 });
+    console.log("✓ Browser Retrieval Mode selector (hybrid_reranked -> bm25) verified");
 
     // Close Research Modal via close button
     await page.locator("div.fixed.inset-0 button").first().click();

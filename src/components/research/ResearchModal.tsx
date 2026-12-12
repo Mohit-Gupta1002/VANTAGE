@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import type { ResearchReport } from "@/types";
+import type { ResearchReport, RetrievalMode } from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { DataOriginBadge, DeadlineBadge } from "../shared/FreshnessBadge";
 import {
@@ -14,6 +14,11 @@ import {
   AlertTriangle,
   Loader2,
   CheckCircle2,
+  Activity,
+  FileText,
+  ChevronDown,
+  ChevronUp,
+  Info,
 } from "lucide-react";
 
 interface ResearchModalProps {
@@ -22,10 +27,19 @@ interface ResearchModalProps {
   initialQuery?: string;
 }
 
+const RETRIEVAL_MODE_LABELS: Record<RetrievalMode, string> = {
+  hybrid_reranked: "Hybrid + Reranked",
+  hybrid_rrf: "Hybrid (RRF)",
+  semantic: "Semantic Vector",
+  bm25: "Lexical BM25",
+};
+
 export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchModalProps) {
   const [query, setQuery] = useState(initialQuery);
   const [domain, setDomain] = useState<string>("All");
   const [geography, setGeography] = useState<string>("All");
+  const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("hybrid_reranked");
+  const [showTrace, setShowTrace] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<ResearchReport | null>(null);
@@ -46,6 +60,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
           query: query.trim(),
           domain,
           geography: geography === "All" ? undefined : geography,
+          retrievalMode,
           deepSynthesize: true,
         }),
       });
@@ -112,12 +127,25 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
             <select
               value={geography}
               onChange={(e) => setGeography(e.target.value)}
+              aria-label="Geography Filter"
               className="bg-[#0c1017] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="All">All Geographies</option>
               <option value="India">India / Bengaluru</option>
               <option value="Global">Global / Remote</option>
               <option value="United States">United States</option>
+            </select>
+
+            <select
+              value={retrievalMode}
+              onChange={(e) => setRetrievalMode(e.target.value as RetrievalMode)}
+              aria-label="Retrieval Mode"
+              className="bg-[#0c1017] border border-slate-700 rounded-lg px-3 py-2 text-xs text-cyan-200 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="hybrid_reranked">Hybrid + Reranked</option>
+              <option value="hybrid_rrf">Hybrid (RRF)</option>
+              <option value="semantic">Semantic Vector</option>
+              <option value="bm25">Lexical BM25</option>
             </select>
 
             <button
@@ -158,18 +186,23 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-cyan-400 animate-spin mx-auto" />
               <p className="text-xs text-slate-400">
-                Running BM25 retrieval across persisted opportunities and verified signals...
+                Executing {RETRIEVAL_MODE_LABELS[retrievalMode]} retrieval and grounded claim verification...
               </p>
             </div>
           ) : report ? (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[10px] font-semibold uppercase text-cyan-400 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/40">
                       {report.domain}
                     </span>
                     <DataOriginBadge freshness={report.isDemo ? "demo" : "live"} isSampleData={report.isDemo} />
+                    {report.executionTrace && (
+                      <span className="text-[10px] font-mono text-sky-300 px-2 py-0.5 rounded bg-sky-950/50 border border-sky-800/40">
+                        {RETRIEVAL_MODE_LABELS[report.executionTrace.retrievalMode]}
+                      </span>
+                    )}
                   </div>
                   <h3 className="text-base font-bold text-white mt-1">{report.title}</h3>
                 </div>
@@ -193,12 +226,72 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                 </div>
               </div>
 
-              {report.missingEvidenceNote && (
-                <div className="p-3.5 rounded-lg bg-amber-950/20 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>{report.missingEvidenceNote}</span>
+              {/* Research Evidence Panel: Methodology, Freshness Summary, Limitations & Claims */}
+              <div
+                data-testid="research-evidence-panel"
+                className="p-4 rounded-lg bg-[#0e141f] border border-cyan-900/50 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" /> Research Evidence & Grounded Claims
+                  </span>
+                  {report.executionTrace && (
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Method: {report.executionTrace.retrievalMode} • Embedder: {report.executionTrace.embeddingProvider} • Synthesis: {report.executionTrace.synthesisMode}
+                    </span>
+                  )}
                 </div>
-              )}
+
+                {/* Evidence Limitations & Fallback Disclosure */}
+                {(report.missingEvidenceNote || report.executionTrace?.fallbackDisclosure) && (
+                  <div className="space-y-2">
+                    {report.missingEvidenceNote && (
+                      <div className="p-3 rounded-lg bg-amber-950/25 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-semibold text-amber-300 text-[11px] uppercase tracking-wider">Evidence Limitation</div>
+                          <span>{report.missingEvidenceNote}</span>
+                        </div>
+                      </div>
+                    )}
+                    {report.executionTrace?.fallbackDisclosure && (
+                      <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700 text-slate-300 text-[11px] flex items-start gap-2">
+                        <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                        <span>{report.executionTrace.fallbackDisclosure}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Grounded Claim-Level Citations */}
+                {report.claims && report.claims.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                      Grounded Claims ({report.claims.length})
+                    </div>
+                    <div className="space-y-2">
+                      {report.claims.map((claim, idx) => (
+                        <div key={idx} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1.5">
+                          <p className="text-slate-200">{claim.text}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {claim.citations.map((cit) => (
+                              <a
+                                key={cit.chunkId}
+                                href={cit.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-950/50 border border-cyan-800/50 text-[10px] font-mono text-cyan-300 hover:underline"
+                              >
+                                [{cit.chunkId}] {cit.sourceName} <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Matched Opportunities */}
               {report.matchedOpportunities && report.matchedOpportunities.length > 0 && (
@@ -217,7 +310,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                             <DataOriginBadge freshness={m.freshness} isSampleData={m.freshness === "demo"} />
                             <DeadlineBadge deadline={m.deadline} />
                             <span className="text-[10px] font-mono text-slate-400">
-                              BM25: {m.relevanceScore.toFixed(2)}
+                              Score: {m.relevanceScore.toFixed(3)}
                             </span>
                           </div>
                           <div className="text-xs font-semibold text-white truncate">{m.title}</div>
@@ -260,16 +353,65 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
               {report.evidenceExcerpts && report.evidenceExcerpts.length > 0 && (
                 <div className="p-4 rounded-lg bg-[#0e141f] border border-slate-800 space-y-2">
                   <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider block">
-                    Evidence Excerpts
+                    Supporting Chunk Excerpts ({report.evidenceExcerpts.length})
                   </span>
                   <div className="space-y-2">
-                    {report.evidenceExcerpts.slice(0, 4).map((ex) => (
-                      <div key={ex.id} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1">
-                        <div className="font-semibold text-slate-200">{ex.sourceName}: {ex.title}</div>
+                    {report.evidenceExcerpts.slice(0, 6).map((ex) => (
+                      <div key={ex.chunkId ?? ex.id} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold text-slate-200">{ex.sourceName}: {ex.title}</div>
+                          <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                            <DataOriginBadge freshness={ex.freshness} isSampleData={ex.freshness === "demo"} />
+                            {ex.chunkId && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                                {ex.chunkId}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                         <p className="text-slate-400 italic">&ldquo;{ex.excerpt}&rdquo;</p>
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Research Execution Trace */}
+              {report.executionTrace && (
+                <div
+                  data-testid="research-execution-trace"
+                  className="p-4 rounded-lg bg-[#0e141f] border border-slate-800 space-y-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowTrace((v) => !v)}
+                    className="w-full flex items-center justify-between text-xs font-bold text-slate-300 uppercase tracking-wider"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-cyan-400" /> Research Execution Trace ({report.executionTrace.totalLatencyMs} ms)
+                    </span>
+                    {showTrace ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </button>
+                  {showTrace && (
+                    <div className="space-y-2 pt-1 text-[11px] font-mono">
+                      <div className="flex flex-wrap gap-3 text-slate-400">
+                        <span>Cache: {report.executionTrace.cacheStats.hits} hits / {report.executionTrace.cacheStats.misses} misses</span>
+                        <span>Tokens: {report.executionTrace.costEstimate.embeddingTokens} emb + {report.executionTrace.costEstimate.llmInputTokens + report.executionTrace.costEstimate.llmOutputTokens} llm</span>
+                        <span>Est. Cost: ${report.executionTrace.costEstimate.estimatedUsd.toFixed(6)}</span>
+                      </div>
+                      <div className="space-y-1">
+                        {report.executionTrace.stages.map((st, idx) => (
+                          <div key={idx} className="p-2 rounded bg-[#090d14] border border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                            <span>
+                              <span className="text-cyan-400">{st.stage}</span> ({st.candidateCount} items)
+                            </span>
+                            <span className="text-slate-400">{st.durationMs} ms</span>
+                            <div className="w-full text-[10px] font-sans text-slate-400">{st.notes}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -307,7 +449,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
             </div>
           ) : (
             <div className="py-12 text-center text-xs text-slate-500">
-              Enter a query to run BM25 retrieval across persisted live opportunities and signals.
+              Enter a query to run hybrid RAG or lexical retrieval across persisted live opportunities and signals.
             </div>
           )}
         </div>

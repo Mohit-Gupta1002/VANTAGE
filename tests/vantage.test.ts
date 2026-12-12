@@ -24,7 +24,14 @@ import {
   sanitizeExternalUrl,
 } from "../src/lib/security/sanitize";
 import { safeFetch } from "../src/lib/security/network";
-import { runEvaluationSuite } from "../src/lib/evaluation/runner";
+import { runEvaluationSuite, runPhase2RetrievalComparison } from "../src/lib/evaluation/runner";
+import {
+  CachedEmbeddingService,
+  chunkOpportunity,
+  ensureChunksIndexed,
+  fuseWithRRF,
+  verifyClaimsAgainstChunks,
+} from "../src/lib/rag";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -488,4 +495,148 @@ test("Auth boundary: private endpoints enforce token/session in production and c
     if (prevToken === undefined) delete process.env.VANTAGE_ADMIN_TOKEN;
     else process.env.VANTAGE_ADMIN_TOKEN = prevToken;
   }
+});
+
+test("Phase 2 RAG: metadata-aware chunking, SQLite chunk/embedding cache persistence, and citation verifier", async () => {
+  const opp = normalizeOpportunity(
+    {
+      sourceId: "devpost_hackathons",
+      sourceName: "Devpost",
+      externalId: "rag-1",
+      title: "Bengaluru Agentic RAG Systems Hackathon",
+      description: "Build evidence-grounded multi-agent RAG applications in Bengaluru.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence"],
+      tags: ["Bengaluru", "RAG", "Agents"],
+      organization: "BLR AI Collective",
+      originalSourceUrl: "https://devpost.com/software/blr-rag-hack",
+      publishedAt: "2026-12-01",
+      deadline: "2027-03-10",
+      geography: "Bengaluru, India",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Open to builders and students in India"],
+      evidenceExcerpts: ["Includes $20,000 non-dilutive prizes and cloud credits."],
+      qualityTier: "verified_aggregator",
+      authorityNote: "Test",
+    },
+    NOW
+  )!;
+
+  const chunks = chunkOpportunity(opp);
+  assert.ok(chunks.length >= 2);
+  assert.equal(chunks[0].docId, opp.id);
+  assert.ok(chunks.every((c) => c.contentHash.length >= 8));
+
+  const store = new SqliteIntelligenceStore(":memory:");
+  await store.upsertOpportunities([opp]);
+
+  const embService = new CachedEmbeddingService(store);
+  const pass1 = await ensureChunksIndexed([opp], [], store, embService);
+  assert.equal(pass1.newlyIndexedCount, chunks.length);
+  assert.equal(pass1.cacheMisses, chunks.length);
+
+  // Repeating embedding query text on pass 2 must hit cache
+  const q1 = await embService.embedWithCache(["Bengaluru RAG agent hackathon"]);
+  assert.equal(q1.cacheMisses, 1);
+  const q2 = await embService.embedWithCache(["Bengaluru RAG agent hackathon"]);
+  assert.equal(q2.cacheHits, 1);
+  assert.equal(q2.cacheMisses, 0);
+
+  // Citation verifier strips hallucinated chunk IDs
+  const verified = verifyClaimsAgainstChunks(
+    [
+      { text: "Grounded claim", citedChunkIds: [chunks[0].chunkId, "hallucinated#chunk"] },
+      { text: "Ungrounded claim", citedChunkIds: ["nonexistent#chunk"] },
+    ],
+    [
+      {
+        chunkId: chunks[0].chunkId,
+        docId: opp.id,
+        title: opp.title,
+        sourceName: opp.sourceName ?? "Devpost",
+        url: opp.originalSourceUrl ?? "",
+        excerpt: "Build evidence-grounded multi-agent RAG applications.",
+      },
+    ]
+  );
+  assert.equal(verified.length, 1);
+  assert.deepEqual(verified[0].citedChunkIds, [chunks[0].chunkId]);
+
+  await store.close();
+});
+
+test("Phase 2 Hybrid Retrieval & Grounded Research Execution Trace", async () => {
+  const store = new SqliteIntelligenceStore(":memory:");
+  const opp = normalizeOpportunity(
+    {
+      sourceId: "grants_gov",
+      sourceName: "Karnataka Innovation Society",
+      externalId: "rag-2",
+      title: "ELEVATE Deep-Tech Seed Grant Karnataka",
+      description: "Non-dilutive R&D grant up to INR 50 Lakhs for startups registered in Bengaluru.",
+      category: "Competitions & Grants",
+      domains: ["Startups & VC", "Artificial Intelligence"],
+      tags: ["Bengaluru", "Grant", "Seed", "Startup"],
+      organization: "KITS Karnataka",
+      originalSourceUrl: "https://example.org/elevate-karnataka-2027",
+      publishedAt: "2026-12-01",
+      deadline: "2027-02-25",
+      geography: "Bengaluru, India",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Startup registered in Karnataka"],
+      evidenceExcerpts: ["Non-dilutive grant-in-aid up to INR 50 Lakhs."],
+      qualityTier: "primary_official",
+      authorityNote: "Test",
+    },
+    NOW
+  )!;
+  await store.upsertOpportunities([opp]);
+
+  const fused = fuseWithRRF(
+    [{ id: opp.id, item: opp, score: 3.1, matchedTerms: ["bengaluru", "grant"] }],
+    [{ id: opp.id, item: opp, score: 0.72, chunk: chunkOpportunity(opp)[0] }]
+  );
+  assert.equal(fused[0].id, opp.id);
+  assert.ok(fused[0].rrfScore > 0.03);
+
+  const report = await executeResearchQuery({
+    query: "Bengaluru deep-tech startup grant",
+    retrievalMode: "hybrid_reranked",
+    includeDemoFallback: false,
+    enableGemini: false,
+    store,
+  });
+
+  assert.ok((report.matchedOpportunities?.length ?? 0) >= 1);
+  assert.ok((report.claims?.length ?? 0) >= 1);
+  assert.ok(report.claims![0].citations[0].url.startsWith("https://"));
+  assert.ok(report.executionTrace);
+  assert.equal(report.executionTrace.retrievalMode, "hybrid_reranked");
+  assert.equal(report.executionTrace.synthesisMode, "extractive_fallback");
+  assert.ok(report.executionTrace.stages.length >= 4);
+
+  const abstained = await executeResearchQuery({
+    query: "medieval ceramic pottery kiln guild membership",
+    retrievalMode: "hybrid_reranked",
+    includeDemoFallback: false,
+    enableGemini: false,
+    store,
+  });
+  assert.equal(abstained.evidenceStatus, "insufficient");
+  assert.equal(abstained.claims?.length ?? 0, 0);
+  assert.equal(abstained.executionTrace?.synthesisMode, "abstained");
+
+  await store.close();
+});
+
+test("Phase 2 Evaluation: >= 100 audited records 4-way comparison passes integrity gates", async () => {
+  const phase2 = await runPhase2RetrievalComparison();
+  assert.ok(phase2.corpusSize >= 100, `Expected >= 100 records, got ${phase2.corpusSize}`);
+  assert.ok(phase2.heldOutQueriesCount >= 20);
+  assert.equal(phase2.modes.bm25.abstentionAccuracy.estimate, 1);
+  assert.equal(phase2.modes.hybrid_reranked.abstentionAccuracy.estimate, 1);
+  assert.equal(phase2.modes.hybrid_reranked.citationCorrectnessRate.estimate, 1);
+  assert.equal(phase2.modes.hybrid_reranked.citationSupportRate.estimate, 1);
+  assert.ok(phase2.modes.hybrid_reranked.recallAt5.estimate >= phase2.modes.bm25.recallAt5.estimate);
+  assert.ok(phase2.modes.hybrid_reranked.ndcgAt5 >= phase2.modes.bm25.ndcgAt5);
 });

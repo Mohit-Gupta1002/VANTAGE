@@ -33,6 +33,25 @@ export type VerificationStatus =
   | "Market Signal"
   | "Hypothetical / Modeled";
 
+export type DataFreshness = "live" | "cached" | "expired" | "demo";
+
+export type RemoteAvailability = "remote" | "hybrid" | "onsite" | "unknown";
+
+export type SourceQualityTier =
+  | "primary_official"
+  | "verified_aggregator"
+  | "community_signal"
+  | "demo_model";
+
+export interface SourceQualityIndicators {
+  tier: SourceQualityTier;
+  hasDirectUrl: boolean;
+  hasKnownDeadline: boolean;
+  hasExplicitEligibility: boolean;
+  citationCount: number;
+  domainAuthorityNote: string;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -62,16 +81,20 @@ export interface IntelligenceSignal {
   summary: string;
   domain: DomainType;
   geography: string;
+  sourceId?: string;
   sourceName: string;
   sourceUrl: string;
   publishedAt: string;
   retrievedAt: string;
+  lastVerifiedAt?: string;
   signalType: "Policy" | "Breakthrough" | "Capital Influx" | "Adoption Shift" | "Regulatory" | "Grant / Competition";
   whyItMatters: string;
   potentialOpportunities: string[];
   evidenceQuality: number; // 0 - 100
   confidence: "High" | "Medium" | "Low";
   verificationStatus: VerificationStatus;
+  freshnessStatus?: DataFreshness;
+  evidenceExcerpts?: string[];
   isSampleData: boolean;
   tags: string[];
 }
@@ -95,6 +118,24 @@ export interface ScoreDimensions {
   };
 }
 
+export interface FitExplanation {
+  whyRelevant: string;
+  supportingEvidence: string[];
+  eligibilitySatisfied: string[];
+  eligibilityUnknown: string[];
+  whyNow: string;
+  nextAction: string;
+  scoringBreakdownNote: string;
+  fitComponents: {
+    skillsAlignment: number;
+    eligibilityMatch: number;
+    timingUrgency: number;
+    geographicCompatibility: number;
+    financialFeasibility: number;
+    strategicImpact: number;
+  };
+}
+
 export interface PersonalFitAnalysis {
   personalFitScore: number; // 0 - 100
   whyItMatches: string[];
@@ -102,6 +143,7 @@ export interface PersonalFitAnalysis {
   skillGaps: string[];
   suitabilityRisks: string[];
   recommendedNextStep: string;
+  explanation?: FitExplanation;
 }
 
 export interface OpportunityEvidenceSource {
@@ -118,9 +160,26 @@ export interface Opportunity {
   summary: string;
   category: OpportunityCategory;
   domains: DomainType[];
+  domainTags?: string[];
+  organization?: string;
+  originalSourceUrl?: string;
+  sourceId?: string;
+  sourceName?: string;
+  publishedAt?: string | null;
+  deadline?: string | null;
   geography: string;
+  remoteAvailability?: RemoteAvailability;
+  eligibilityCriteria?: string[];
+  evidenceExcerpts?: string[];
+  retrievedAt?: string;
+  lastVerifiedAt?: string;
+  freshnessStatus?: DataFreshness;
+  isExpired?: boolean;
+  sourceQualityIndicators?: SourceQualityIndicators;
+  canonicalKey?: string;
+  contentFingerprint?: string;
   timeHorizon: "6-12 months" | "1-2 years" | "3-5 years";
-  
+
   // Why It Matters
   whyItMatters: {
     underlyingChange: string;
@@ -193,7 +252,8 @@ export interface IntersectionHypothesis {
   unverifiedAssumptions: string[];
   cheapTestExperiment: string;
   estimatedTimeframe: string;
-  confidenceScore: number;
+  confidenceScore?: number;
+  evidenceTier?: "Verified Signal Grounded" | "Heuristic Synthesis (Demo)";
   recommendedCategory: OpportunityCategory;
 }
 
@@ -239,17 +299,104 @@ export interface UserOpportunityRecord {
   updatedAt: string;
 }
 
+export interface ResearchEvidenceExcerpt {
+  id: string;
+  kind: "opportunity" | "signal";
+  title: string;
+  url: string;
+  sourceName: string;
+  excerpt: string;
+  freshness: DataFreshness;
+  relevanceScore: number;
+  deadline?: string | null;
+}
+
 export interface ResearchReport {
   id: string;
   query: string;
   title: string;
-  domain: DomainType;
+  domain: DomainType | "All";
   historicalContext: string;
   currentSignals: string[];
+  matchedOpportunities?: Array<{
+    id: string;
+    title: string;
+    organization: string;
+    category: OpportunityCategory;
+    url: string;
+    deadline: string | null;
+    freshness: DataFreshness;
+    relevanceScore: number;
+    opportunityScore: number;
+  }>;
+  evidenceExcerpts?: ResearchEvidenceExcerpt[];
+  evidenceStatus?: "grounded" | "partial" | "insufficient";
+  retrievalMode?: "live_bm25" | "mixed_live_demo" | "insufficient_evidence";
+  missingEvidenceNote?: string;
   crossDomainConnections: string[];
   scenarios: string[];
   sources: Array<{ title: string; url: string }>;
   generatedAt: string;
-  confidence: "High" | "Medium" | "Low";
+  confidence: "High" | "Medium" | "Low" | "Insufficient";
   isDemo: boolean;
+}
+
+export interface SourceHealthRecord {
+  sourceId: string;
+  name: string;
+  kind: "api" | "rss" | "open_data";
+  baseUrl: string;
+  enabled: boolean;
+  status: "healthy" | "degraded" | "failing" | "never_synced";
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastLatencyMs: number | null;
+  itemsFetched: number;
+  itemsPersisted: number;
+  duplicatesSkipped: number;
+  consecutiveFailures: number;
+  lastError: string | null;
+  rateLimitPerMinute: number;
+  priorityFocus: string[];
+}
+
+export interface IngestionRunSummary {
+  runId: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  triggeredBy: "manual" | "api" | "cli" | "auto";
+  sourcesAttempted: number;
+  sourcesSucceeded: number;
+  sourcesFailed: number;
+  totalFetched: number;
+  newOpportunities: number;
+  updatedOpportunities: number;
+  newSignals: number;
+  duplicatesSkipped: number;
+  expiredMarked: number;
+  sourceResults: Array<{
+    sourceId: string;
+    name: string;
+    ok: boolean;
+    latencyMs: number;
+    fetchedCount: number;
+    persistedOpportunities: number;
+    persistedSignals: number;
+    duplicatesSkipped: number;
+    error?: string;
+  }>;
+}
+
+export interface StorageStats {
+  backend: "sqlite" | "json";
+  location: string;
+  totalOpportunities: number;
+  liveOpportunities: number;
+  cachedOpportunities: number;
+  expiredOpportunities: number;
+  totalSignals: number;
+  liveSignals: number;
+  lastSuccessfulSyncAt: string | null;
+  totalIngestionRuns: number;
 }

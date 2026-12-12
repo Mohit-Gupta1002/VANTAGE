@@ -1,42 +1,59 @@
 import assert from "node:assert";
 
-async function verify() {
-  console.log("=== VERIFYING VANTAGE LIVE HTTP ENDPOINTS (PORT 3001) ===");
+const BASE_URL = process.env.VANTAGE_BASE_URL || "http://localhost:3000";
 
-  const endpoints = [
-    { url: "http://localhost:3001/", name: "Root Dashboard HTML Page" },
-    { url: "http://localhost:3001/api/dashboard", name: "GET /api/dashboard" },
-    { url: "http://localhost:3001/api/signals", name: "GET /api/signals" },
-    { url: "http://localhost:3001/api/my-opportunities", name: "GET /api/my-opportunities" },
+async function verify() {
+  console.log(`=== VERIFYING VANTAGE LIVE HTTP ENDPOINTS (${BASE_URL}) ===`);
+
+  const getEndpoints = [
+    { url: `${BASE_URL}/`, name: "Root Dashboard HTML Page" },
+    { url: `${BASE_URL}/api/dashboard`, name: "GET /api/dashboard" },
+    { url: `${BASE_URL}/api/signals`, name: "GET /api/signals" },
+    { url: `${BASE_URL}/api/my-opportunities`, name: "GET /api/my-opportunities" },
+    { url: `${BASE_URL}/api/ingestion/status`, name: "GET /api/ingestion/status" },
+    { url: `${BASE_URL}/api/profile`, name: "GET /api/profile" },
   ];
 
-  for (const ep of endpoints) {
-    try {
-      const res = await fetch(ep.url);
-      console.log(`✓ ${ep.name}: Status ${res.status} ${res.statusText}`);
-      assert.strictEqual(res.status, 200, `${ep.name} should return 200`);
-    } catch (err) {
-      console.error(`✗ ${ep.name} failed:`, err.message);
-      process.exit(1);
+  for (const ep of getEndpoints) {
+    const res = await fetch(ep.url);
+    console.log(`✓ ${ep.name}: Status ${res.status} ${res.statusText}`);
+    assert.strictEqual(res.status, 200, `${ep.name} should return 200`);
+  }
+
+  // POST /api/ingestion/run (triggers live source sync or verifies auth)
+  {
+    const headers = { "Content-Type": "application/json" };
+    if (process.env.VANTAGE_INGEST_TOKEN) {
+      headers["x-vantage-ingest-token"] = process.env.VANTAGE_INGEST_TOKEN;
     }
+    const res = await fetch(`${BASE_URL}/api/ingestion/run`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sourceIds: ["devpost_hackathons", "grants_gov", "confs_tech"] }),
+    });
+    const data = await res.json();
+    console.log(`✓ POST /api/ingestion/run: Status ${res.status}, Succeeded=${data.summary?.sourcesSucceeded}`);
+    assert.strictEqual(res.status, 200);
+    assert.ok(data.summary.sourcesSucceeded >= 2);
   }
 
   // POST /api/opportunities/discover
   {
-    const res = await fetch("http://localhost:3001/api/opportunities/discover", {
+    const res = await fetch(`${BASE_URL}/api/opportunities/discover`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ category: "Startup & Business" }),
+      body: JSON.stringify({ mode: "live", includeExpired: true }),
     });
     const data = await res.json();
-    console.log(`✓ POST /api/opportunities/discover: Status ${res.status}, Returned ${data.total} opportunities`);
+    console.log(`✓ POST /api/opportunities/discover: Status ${res.status}, DataMode=${data.dataMode}, Total=${data.total}`);
     assert.strictEqual(res.status, 200);
+    assert.strictEqual(data.dataMode, "live");
     assert.ok(data.opportunities.length > 0);
   }
 
   // POST /api/intersections
   {
-    const res = await fetch("http://localhost:3001/api/intersections", {
+    const res = await fetch(`${BASE_URL}/api/intersections`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -45,30 +62,37 @@ async function verify() {
       }),
     });
     const data = await res.json();
-    console.log(`✓ POST /api/intersections: Status ${res.status}, Hypothesis: ${data.hypothesis.emergingUnmetNeed.slice(0, 50)}...`);
+    console.log(`✓ POST /api/intersections: Status ${res.status}, Tier=${data.hypothesis.evidenceTier}`);
     assert.strictEqual(res.status, 200);
     assert.ok(data.hypothesis);
   }
 
-  // POST /api/research
+  // POST /api/research (grounded query + unrelated abstention query)
   {
-    const res = await fetch("http://localhost:3001/api/research", {
+    const res = await fetch(`${BASE_URL}/api/research`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "Behind-the-meter compute microgrids",
-        domain: "Climate & Energy",
-      }),
+      body: JSON.stringify({ query: "hackathon AI grant" }),
     });
     const data = await res.json();
-    console.log(`✓ POST /api/research: Status ${res.status}, Title: ${data.report.title}`);
+    console.log(`✓ POST /api/research (grounded): Status ${res.status}, EvidenceStatus=${data.report.evidenceStatus}, Matches=${data.report.matchedOpportunities?.length ?? 0}`);
     assert.strictEqual(res.status, 200);
     assert.ok(data.report);
+
+    const resAbstain = await fetch(`${BASE_URL}/api/research`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "underwater submarine pottery guild", includeDemoFallback: false }),
+    });
+    const dataAbstain = await resAbstain.json();
+    console.log(`✓ POST /api/research (abstention): Status ${resAbstain.status}, EvidenceStatus=${dataAbstain.report.evidenceStatus}`);
+    assert.strictEqual(resAbstain.status, 200);
+    assert.strictEqual(dataAbstain.report.evidenceStatus, "insufficient");
   }
 
   // POST /api/scenarios
   {
-    const res = await fetch("http://localhost:3001/api/scenarios", {
+    const res = await fetch(`${BASE_URL}/api/scenarios`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ timeframe: "3 Years" }),
@@ -81,7 +105,7 @@ async function verify() {
 
   // POST and PATCH /api/my-opportunities
   {
-    const resSave = await fetch("http://localhost:3001/api/my-opportunities", {
+    const resSave = await fetch(`${BASE_URL}/api/my-opportunities`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -94,20 +118,23 @@ async function verify() {
     console.log(`✓ POST /api/my-opportunities: Status ${resSave.status}, Record ID: ${dataSave.record.id}`);
     assert.ok(dataSave.record);
 
-    const resPatch = await fetch(`http://localhost:3001/api/my-opportunities/${dataSave.record.id}`, {
+    const resPatch = await fetch(`${BASE_URL}/api/my-opportunities/${dataSave.record.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         progress: 60,
-        nextAction: "Execute 5 interviews with corporate GCs",
+        nextAction: "Execute 5 interviews",
       }),
     });
     const dataPatch = await resPatch.json();
-    console.log(`✓ PATCH /api/my-opportunities/[id]: Status ${resPatch.status}, Updated progress to ${dataPatch.record.progress}%`);
+    console.log(`✓ PATCH /api/my-opportunities/[id]: Status ${resPatch.status}, Progress=${dataPatch.record.progress}%`);
     assert.strictEqual(dataPatch.record.progress, 60);
   }
 
-  console.log("\nALL 9 LIVE HTTP ENDPOINTS VERIFIED AND RESPONDING 200 OK! 🎯");
+  console.log("\nALL LIVE HTTP ENDPOINTS VERIFIED AND RESPONDING!");
 }
 
-verify();
+verify().catch((err) => {
+  console.error("Verification failed:", err);
+  process.exit(1);
+});

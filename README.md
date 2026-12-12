@@ -1,137 +1,110 @@
-# VANTAGE — AI-Powered Opportunity Intelligence Platform
+# VANTAGE 2.0 — Live Opportunity Intelligence Platform
 
-VANTAGE is an AI-powered strategic intelligence workstation that discovers, evaluates, connects, and prioritizes opportunities using historical intelligence, current signals, cross-domain analysis, future scenarios, and personal fit.
-
----
-
-## 1. Core Architecture & Philosophy
-
-The platform connects four layers of strategic intelligence:
-- **Past (Historical Intelligence):** 10-year domain evolution timelines (2014–2026), structural inflection points, regulatory predecessors, recurring patterns, and limits of analogy.
-- **Present (Current Signals):** Real-time verified market developments across 10 strategic sectors with primary source traceability, publication dates, and evidence quality ratings.
-- **Future (Scenarios & Uncertainty):** Multi-horizon scenario matrices (1, 3, 5, 10 years) exploring Base, Upside, and Downside trajectories with early indicators to monitor.
-- **Personal Advantage:** Dynamic Personal Fit scoring calibrated against the user's specific Work DNA, skills, capital range, weekly time budget, risk tolerance, and personal constraints.
-
-### Core Principle
-$$\text{Discover} \longrightarrow \text{Connect} \longrightarrow \text{Evaluate} \longrightarrow \text{Prioritize} \longrightarrow \text{Execute} \longrightarrow \text{Learn}$$
+VANTAGE is a strategic opportunity intelligence workstation that ingests, normalizes, verifies, persists, ranks, and tracks real-world opportunities (hackathons, grants, fellowships, developer conferences, remote AI/ML roles, and research signals) alongside historical precedents and cross-domain analysis.
 
 ---
 
-## 2. Platform Modules
+## 1. Phase 1 Upgrade Highlights (Before vs. After)
 
-### A. Intelligence Dashboard (`/`)
-- Personalized daily strategic briefing
-- Action Queue (*What You Should Do Next*) with priority indicators and time estimates
-- Top recommended opportunities scored across 6 dimensions
-- Featured cross-domain intersection spotlight
-- Real-time emerging signal ticker
-
-### B. Current Intelligence Feed
-- 10 Strategic Sectors: Artificial Intelligence, Startups & VC, Finance & Economics, Education & Fellowships, Government Policy, Climate & Energy, Healthcare & Biotech, Real Estate & Infrastructure, Legaltech & Operations, Competitions & Grants.
-- Filter by domain, signal type (Regulatory, Breakthrough, Adoption Shift, Capital Influx, etc.), geography, and minimum evidence quality slider.
-- Direct links to primary regulatory filings and peer-reviewed sources.
-
-### C. Historical Intelligence (10-Year Evolution)
-- Chronological interactive timelines (2014–2026).
-- Sourced events, structural impact, key lessons for today, recurring patterns, and explicit limits of analogy.
-
-### D. Intersection Lab (Core Differentiator)
-- Multi-domain matrix selector (select 2 or more domains).
-- Structured 8-point convergence analysis:
-  1. What is changing in Domain A?
-  2. What is changing in Domain B?
-  3. Why do the developments interact?
-  4. Emerging unmet need and opportunity
-  5. Target beneficiaries
-  6. Supporting precedent evidence
-  7. Unverified assumptions to test
-  8. 7-day cheap validation experiment (cost <$100).
-
-### E. Opportunity Discovery & Dossiers
-- Categories: Startup & Business, Career & Skill, Research & Innovation, Investment Themes, Competitions & Grants, Emerging Industries & Gaps.
-- Dedicated Opportunity Dossier with tabs:
-  - **Overview**: Executive summary, domains, confidence level
-  - **Why It Matters**: Underlying change, historical context, current supporting signals, future implications
-  - **Evidence**: Verified sources, counter-evidence & bear case, key assumptions, data gaps
-  - **Value Capture**: Beneficiaries, business models, required skills, potential barriers, personal advantages/gaps
-  - **Execution Roadmap**: Immediate next step, 7-day validation plan, 30-day execution plan, milestones, success criteria
-  - **Score Breakdown**: Interactive dimension visualizers
-
-### F. Evidence Engine & Scoring Model
-Weighted opportunity score calculated on a 0–100 scale:
-- **Evidence Quality:** 25%
-- **Problem Strength:** 20%
-- **Timing & Momentum:** 15%
-- **Feasibility:** 15%
-- **Potential Value Creation:** 15%
-- **Strategic Differentiation:** 10%
-
-*Honesty Standard:* When evidence quality falls below 40 or citations count is 0, an explicit **"Insufficient Evidence"** warning badge is triggered rather than manufacturing precision.
-
-### G. Personal Advantage Engine & Work DNA
-- Profiles: Work DNA Archetype (Builder/Architect, Operator/Scaler, Researcher/Theorist, Dealmaker/Connector), work style, unfair advantages, skills, capital budget, available weekly hours, risk tolerance, goals, and constraints.
-- Real-time dynamic recalculation of personal fit scores across every opportunity.
-
-### H. Future Scenarios & Uncertainty Modeling
-- Base, Upside, and Downside trajectories across 1, 3, 5, and 10-year horizons.
-- Key drivers, early indicators to monitor, winners, losers, and invalidating assumptions.
-
-### I. Saved Intelligence & Action Tracker
-- Lifecycle status tracking: *Discovered* $\to$ *Investigating* $\to$ *Validating* $\to$ *Executing* $\to$ *Archived*.
-- Editable next actions, target dates, execution progress slider, and completed experiment logger (*Hypothesis $\to$ Result $\to$ Learning*).
-
-### J. Global Research Query Modal (`Ctrl+K`)
-- Ingests strategic questions and synthesizes multi-layer reports combining historical precedents, active signals, cross-domain connections, scenarios, and citations.
-
----
-
-## 3. Technology Stack
-
-- **Framework:** Next.js 16 (App Router, Turbopack)
-- **Language:** TypeScript 5 (Strict Mode)
-- **Styling:** Tailwind CSS (Workstation Dark Theme, HSL token palette)
-- **Icons:** Lucide React
-- **Persistence:** LocalStorage client synchronizer + Server REST API endpoints
-
----
-
-## 4. API Contracts
-
-| Method | Endpoint | Description |
+| Capability | Before (MVP v0.1) | After (Phase 1 v0.2) |
 |---|---|---|
-| `GET` | `/api/dashboard` | Daily briefing, emerging signals, action queue |
-| `GET` | `/api/signals` | Filterable signals by domain, type, evidence quality, query |
-| `POST` | `/api/research` | Multi-layer strategic intelligence query synthesis |
-| `POST` | `/api/intersections` | Cross-domain convergence hypothesis generation |
-| `POST` | `/api/opportunities/discover` | Filtered & ranked opportunities with personal fit |
-| `GET` | `/api/opportunities/[id]` | Full detailed opportunity dossier |
-| `POST` | `/api/opportunities/[id]/evaluate` | Re-evaluates opportunity with custom weights or profile |
-| `POST` | `/api/scenarios` | Multi-horizon scenario analysis (Base, Upside, Downside) |
-| `GET` | `/api/my-opportunities` | Returns all saved opportunities and experiments |
-| `POST` | `/api/my-opportunities` | Saves opportunity to user tracker |
-| `PATCH` | `/api/my-opportunities/[id]` | Updates status, progress %, notes, and experiments |
+| **Data Sources** | Static hardcoded arrays in `src/lib/data/seed.ts` | **8 verified live public adapters** (`Devpost`, `Grants.gov`, `Confs.tech`, `Remotive`, `Arbeitnow`, `arXiv`, `Hugging Face Daily Papers`, `Hacker News Algolia`) |
+| **Persistence** | Ephemeral in-memory `SAVED_OPPORTUNITIES_STORE` array | **SQLite (`node:sqlite` WAL mode)** with atomic JSON fallback (`JsonFileIntelligenceStore`) & clean `IntelligenceStore` interface |
+| **Research Engine** | Naive `.includes()` + unrelated top-3 fallback + `isDemo: true` | **Deterministic BM25 lexical ranker**, multi-filter retrieval, traceable source URLs/excerpts, and honest `insufficient` abstention |
+| **Scoring & Ranking** | Fixed 6-dimension score + basic skill string match | Independent **Opportunity Quality** (25/20/15/15/15/10) + **Personal Fit** across skills, eligibility (satisfied vs unknown), deadline urgency, geography, capital & Work DNA |
+| **Security & Reliability** | Unvalidated `any` payloads, no network guardrails, unprotected routes | SSRF-hardened `safeFetch()` (HTTPS + host allowlist + DNS private-IP check + manual redirect checks), prompt-injection sanitization, token/rate-limited `/api/ingestion/run`, structured redacted JSON logs |
+| **Evaluation & CI** | 4 inline mock assertions | Curated benchmark dataset, Wilson 95% CI evaluation suite (`npm run test:eval`), 8 `node:test` regression tests, ESLint clean, GitHub Actions CI |
 
 ---
 
-## 5. Verification & Testing
+## 2. Verified Live Source Registry
 
-Run unit tests verifying scoring weights, insufficient evidence threshold, and personal fit logic:
+All external HTTP calls are restricted to allowlisted HTTPS hosts via `src/lib/ingestion/registry.ts` and `src/lib/security/network.ts`:
+
+1. **Devpost Hackathons & Competitions** (`devpost.com`) — Hackathons, themes, submission deadlines, prizes, online & regional events.
+2. **Grants.gov Federal Solicitations** (`api.grants.gov`) — Posted research/innovation/fellowship grants with official agency IDs and close dates.
+3. **Confs.tech Open Conference Data** (`raw.githubusercontent.com`) — Developer conferences (2026–2027) including India/Bengaluru, global & online tracks, and CFP deadlines.
+4. **Remotive Remote Tech Roles** (`remotive.com`) — International remote AI/ML & software roles.
+5. **Arbeitnow Tech & Remote Board** (`www.arbeitnow.com`) — Remote & international AI/ML roles and internships.
+6. **arXiv CS.AI & CS.LG Preprints** (`export.arxiv.org`) — Timestamped AI/ML research signals.
+7. **Hugging Face Daily Papers** (`huggingface.co`) — Curated daily AI/ML papers with community signal counts.
+8. **Hacker News Opportunity Signals** (`hn.algolia.com`) — Fellowships, grants, incubators, and Bengaluru/India tech signals.
+
+---
+
+## 3. Installation & Startup
+
+### Prerequisites
+- **Node.js `>= 22.15` (verified on `v24.15.0`)** — uses built-in `node:sqlite` and native TypeScript type stripping.
+- **npm** (`>= 10`).
+
+### Setup
 ```bash
-node scripts/test-engine.mjs
+git clone https://github.com/Mohit-Gupta1002/VANTAGE.git
+cd VANTAGE
+npm install
+cp .env.example .env.local
 ```
 
-Run live HTTP endpoint verification:
-```bash
-node scripts/verify-api.mjs
-```
-
-Build production bundle:
-```bash
-npm run build
-```
-
-Run development server:
+### Run Development Server
 ```bash
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) or [http://localhost:3001](http://localhost:3001) in your browser.
+Open [http://localhost:3000](http://localhost:3000) and click **Sync Live** in the top telemetry bar to ingest live opportunities and signals into `./data/vantage.db`.
+
+### Production Build & Start
+```bash
+npm run build
+npm run start
+```
+
+---
+
+## 4. Verification Commands
+
+| Command | Purpose |
+|---|---|
+| `npm run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
+| `npm run lint` | ESLint across all app, API, and library files |
+| `npm test` | Automated unit & regression suite (`tests/vantage.test.ts`) |
+| `npm run test:engine` | Core scoring backward-compatibility test suite |
+| `npm run test:eval` | Benchmark evaluation harness (Recall@K, MRR, citation validity, dedup, deadlines) |
+| `npm run build` | Next.js 16 production build |
+| `npm run verify:api` | Live HTTP smoke tests against running server (`VANTAGE_BASE_URL` defaults to `http://localhost:3000`) |
+
+---
+
+## 5. API Reference
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/dashboard?mode=auto\|live\|demo` | Strategic briefing, source health summary, top ranked opportunities, signals |
+| `GET` | `/api/signals` | Filterable signals (`domain`, `geography`, `signalType`, `minEvidenceQuality`, `freshness`, `mode`, `q`) |
+| `POST` | `/api/opportunities/discover` | Filter, BM25-search, and rank opportunities with personal fit & explanation panels |
+| `GET` | `/api/opportunities/[id]` | Detailed opportunity dossier enriched with personal fit |
+| `POST` | `/api/opportunities/[id]/evaluate` | Re-evaluate opportunity with custom dimension weights or profile |
+| `POST` | `/api/research` | Evidence-grounded BM25 research report with traceable URLs & honest `insufficient` abstention |
+| `POST` | `/api/intersections` | Cross-domain convergence synthesis enriched by live signals |
+| `POST` | `/api/scenarios` | Exploratory multi-horizon scenario matrices (explicitly labeled as non-live models) |
+| `GET` / `POST` | `/api/my-opportunities` | Persisted action tracker records |
+| `PATCH` | `/api/my-opportunities/[id]` | Update status, progress, notes, and logged experiments |
+| `GET` / `PUT` | `/api/profile` | Persisted user Work DNA profile |
+| `GET` | `/api/ingestion/status` | Storage statistics, per-source health, and recent ingestion runs |
+| `POST` | `/api/ingestion/run` | Trigger live ingestion pipeline (rate-limited; requires `VANTAGE_INGEST_TOKEN` in production) |
+
+---
+
+## 6. Known Limitations (Phase 1)
+
+- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks (e.g., Vercel serverless functions) will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via the `IntelligenceStore` interface.
+- **Lexical Retrieval Baseline**: Phase 1 uses deterministic Okapi BM25 rather than vector embeddings; semantic synonyms without shared tokens require Phase 2 hybrid retrieval.
+- **Heuristic Eligibility Parsing**: Source APIs often omit structured eligibility constraints; VANTAGE marks unstated requirements in `eligibilityUnknown` rather than inferring them.
+
+---
+
+## 7. Documentation Index
+
+- [ARCHITECTURE.md](file:///ARCHITECTURE.md) — System design, data ingestion flow, persistence abstraction, and extension points
+- [EVALUATION.md](file:///EVALUATION.md) — Benchmark design, measured Phase 1 metrics, and confidence intervals
+- [SECURITY.md](file:///SECURITY.md) — Threat model, SSRF controls, prompt-injection neutralization, and endpoint protection
+- [ROADMAP.md](file:///ROADMAP.md) — Phases 2–5 roadmap inspired by DevFest Bengaluru 2026

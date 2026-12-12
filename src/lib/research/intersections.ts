@@ -1,5 +1,6 @@
-import { DomainType, IntersectionHypothesis, OpportunityCategory } from "@/types";
+import type { DomainType, IntersectionHypothesis, OpportunityCategory } from "../../types/index";
 import { RAW_INTERSECTIONS } from "../data/seed";
+import type { IntelligenceStore } from "../storage";
 
 const DOMAIN_SHIFTS: Record<DomainType, { change: string; trends: string[] }> = {
   "Artificial Intelligence": {
@@ -7,47 +8,48 @@ const DOMAIN_SHIFTS: Record<DomainType, { change: string; trends: string[] }> = 
     trends: ["Multi-agent state machines", "Post-quantum cryptanalysis", "Edge reasoning models", "Automated benchmarking"],
   },
   "Startups & VC": {
-    change: "Capital allocation pivoting to capital-efficient unit economics, secondary liquidity markets, and sovereign AI compute access.",
-    trends: ["Secondary share liquidity", "Non-dilutive grant stacking", "Founder-led lean engineering teams", "Vertical micro-SaaS"],
+    change: "Capital allocation pivoting to capital-efficient unit economics, non-dilutive grants, and sovereign AI compute access.",
+    trends: ["Non-dilutive grant stacking", "Founder-led lean engineering teams", "Vertical micro-SaaS"],
   },
   "Finance & Economics": {
-    change: "High structural baseline interest rates requiring clear ROI software, alongside SEC climate and cybersecurity reporting mandates.",
-    trends: ["Mandatory Scope 1/2 ESG audit trails", "Real-time algorithmic treasury management", "Instant cross-border settlement", "Alternative fee financing"],
+    change: "High baseline capital discipline requiring clear ROI software alongside statutory reporting mandates.",
+    trends: ["Mandatory audit trails", "Real-time algorithmic treasury management", "Instant cross-border settlement"],
   },
   "Education & Fellowships": {
     change: "Displacement of classical degree prerequisites by verified competency benchmarks and project-backed cohort fellowships.",
-    trends: ["AI-proctored project credentialing", "Micro-cohort academies", "Corporate sponsored technical fellowships", "Open-source work resumes"],
+    trends: ["Open-source proof of work", "Research fellowships", "Corporate-sponsored technical cohorts"],
   },
   "Government Policy": {
-    change: "Direct statutory regulation of algorithmic systems (EU AI Act, NIST PQC standards) paired with sovereign industrial subsidies (CHIPS, IRA).",
-    trends: ["Enforceable AI audit standards", "Domestic supply chain verification", "Stricter antitrust in big tech", "National security export restrictions"],
+    change: "Direct statutory regulation of algorithmic systems (EU AI Act, NIST PQC standards) paired with public R&D grants.",
+    trends: ["Enforceable AI audit standards", "Domestic supply chain verification", "Public procurement mandates"],
   },
   "Climate & Energy": {
-    change: "Grid interconnection delays exceeding 4 years, pushing industrial and compute consumers to direct behind-the-meter clean power.",
-    trends: ["Curtailed solar and wind arbitrage", "Small modular reactor deployments", "Microgrid dynamic load-shedding", "Heat recovery integration"],
+    change: "Grid interconnection delays pushing compute and industrial consumers toward behind-the-meter clean power.",
+    trends: ["Curtailed renewable arbitrage", "Microgrid dynamic load-shedding", "Heat recovery integration"],
   },
   "Healthcare & Biotech": {
-    change: "Point-of-care diagnostics, generative synthetic biology, and ARPA-H funded decentralized therapeutics production.",
-    trends: ["In-silico antibody design", "Automated clinical trial matching", "Decentralized biomedical trials", "Synthetic genomics"],
+    change: "Point-of-care diagnostics, computational protein design, and decentralized biomedical grants.",
+    trends: ["In-silico antibody design", "Automated clinical trial matching", "Synthetic genomics"],
   },
   "Real Estate & Infrastructure": {
-    change: "Distressed commercial real estate re-zoning into hybrid suburban edge compute data centers and last-mile logistics hubs.",
-    trends: ["Office-to-datacenter retrofits", "Suburban power node hosting", "Automated zoning clearance", "Micro-fulfillment lockers"],
+    change: "Underutilized commercial real estate transitioning into edge compute nodes and micro-fulfillment hubs.",
+    trends: ["Edge datacenter retrofits", "Suburban power node hosting", "Automated zoning clearance"],
   },
   "Legaltech & Operations": {
-    change: "Law firm transition from hourly billing to fixed-fee value models, unleashing massive demand for high-throughput contract review.",
-    trends: ["Automated M&A discrepancy audits", "Liability indemnification scoring", "Continuous regulatory diff tracking", "Algorithmic due diligence"],
+    change: "Transition from hourly billing to fixed-fee value models driving demand for provenance-cited contract review.",
+    trends: ["Automated M&A discrepancy audits", "Liability indemnification scoring", "Regulatory diff tracking"],
   },
   "Competitions & Grants": {
-    change: "Explosion of non-dilutive government programs (ARPA-H, SBIR, Horizon Europe) with stringent domestic tracking compliance.",
-    trends: ["Autonomous grant proposal matching", "Provenance verification", "Defense dual-use prize challenges", "University commercialization grants"],
+    change: "Expansion of non-dilutive research grants, open innovation hackathons, and university commercialization awards.",
+    trends: ["Autonomous grant matching", "Provenance verification", "Open challenge bounties"],
   },
 };
 
 /**
- * Returns pre-computed or dynamically synthesizes an intersection hypothesis between any 2 domains.
+ * Generates a domain intersection hypothesis, enriching supportingEvidence with live
+ * ingested signals/opportunities from storage when available.
  */
-export function analyzeDomainIntersection(
+export async function analyzeDomainIntersection(
   domainA: DomainType,
   domainB: DomainType,
   filters?: {
@@ -55,27 +57,62 @@ export function analyzeDomainIntersection(
     timeHorizon?: string;
     riskTolerance?: string;
     capital?: string;
+    store?: IntelligenceStore;
   }
-): IntersectionHypothesis {
-  // Check if we have an existing curated intersection
+): Promise<IntersectionHypothesis> {
   const existing = RAW_INTERSECTIONS.find(
     (item) =>
       (item.domainA === domainA && item.domainB === domainB) ||
       (item.domainA === domainB && item.domainB === domainA)
   );
 
-  if (existing) {
-    return existing;
+  // Query live signals/opportunities if store is supplied
+  let liveEvidence: string[] = [];
+  if (filters?.store) {
+    try {
+      const [signals, opps] = await Promise.all([
+        filters.store.getSignals(),
+        filters.store.getOpportunities({ includeExpired: false }),
+      ]);
+      const matchingSigs = signals
+        .filter((s) => s.domain === domainA || s.domain === domainB)
+        .slice(0, 2)
+        .map((s) => `[Live Signal • ${s.sourceName}] ${s.title} (${s.sourceUrl})`);
+      const matchingOpps = opps
+        .filter((o) => o.domains.includes(domainA) && o.domains.includes(domainB))
+        .slice(0, 2)
+        .map((o) => `[Live Opportunity • ${o.sourceName ?? o.organization}] ${o.title}`);
+      liveEvidence = [...matchingOpps, ...matchingSigs];
+    } catch {
+      // Fallback safely to static context
+    }
   }
 
-  // Synthesize dynamically based on domain knowledge vectors
-  const shiftA = DOMAIN_SHIFTS[domainA] || { change: `Evolving market patterns and efficiency demands in ${domainA}.`, trends: [] };
-  const shiftB = DOMAIN_SHIFTS[domainB] || { change: `Structural shifts and regulatory adjustments in ${domainB}.`, trends: [] };
+  if (existing) {
+    return {
+      ...existing,
+      supportingEvidence:
+        liveEvidence.length > 0
+          ? [...liveEvidence, ...existing.supportingEvidence]
+          : existing.supportingEvidence,
+      evidenceTier:
+        liveEvidence.length > 0 ? "Verified Signal Grounded" : "Heuristic Synthesis (Demo)",
+    };
+  }
+
+  const shiftA = DOMAIN_SHIFTS[domainA] || {
+    change: `Evolving market patterns and efficiency demands in ${domainA}.`,
+    trends: [],
+  };
+  const shiftB = DOMAIN_SHIFTS[domainB] || {
+    change: `Structural shifts and regulatory adjustments in ${domainB}.`,
+    trends: [],
+  };
 
   const id = `int-${domainA.toLowerCase().slice(0, 3)}-${domainB.toLowerCase().slice(0, 3)}-${Date.now()}`;
-  const interactionReason = `As ${domainA} advances with ${shiftA.change.toLowerCase()}, ${domainB} is simultaneously pressured by ${shiftB.change.toLowerCase()}. The intersection enables removing historical friction points where neither domain could solve the bottleneck alone.`;
+  const interactionReason = `As ${domainA} advances with ${shiftA.change.toLowerCase()}, ${domainB} is simultaneously shaped by ${shiftB.change.toLowerCase()}. Combining both reduces friction neither domain resolves independently.`;
 
-  const unmetNeed = `A targeted cross-disciplinary operating platform integrating ${domainA}'s technical capabilities directly into ${domainB}'s operational workflow, eliminating manual handoffs and regulatory ambiguity.`;
+  const unmetNeed = `A cross-disciplinary workflow or program bridging ${domainA} capabilities directly into ${domainB} execution bottlenecks.`;
 
   const category: OpportunityCategory =
     domainA === "Education & Fellowships" || domainB === "Education & Fellowships"
@@ -93,21 +130,23 @@ export function analyzeDomainIntersection(
     interactionReason,
     emergingUnmetNeed: unmetNeed,
     whoCouldBenefit: [
-      `Forward-thinking operators in ${domainB} seeking operational margin leverage`,
-      `Engineers and entrepreneurs with cross-domain background in ${domainA} and ${domainB}`,
-      `Early enterprise customers seeking to automate legacy bottlenecks before competitors`
+      `Practitioners in ${domainB} seeking technical leverage from ${domainA}`,
+      `Builders with cross-domain fluency in ${domainA} and ${domainB}`,
     ],
-    supportingEvidence: [
-      `Accelerating convergence of ${shiftA.trends[0] || domainA} and ${shiftB.trends[0] || domainB}.`,
-      `Industry feedback indicating existing single-domain tools fail to bridge the operational gap between both sectors.`
-    ],
+    supportingEvidence:
+      liveEvidence.length > 0
+        ? liveEvidence
+        : [
+            `Conceptual convergence of ${shiftA.trends[0] || domainA} and ${shiftB.trends[0] || domainB} (no live ingested signals matched yet — run Live Sync to ground with external citations).`,
+          ],
     unverifiedAssumptions: [
-      `End users in ${domainB} are willing to adopt tools originating from ${domainA} without extensive custom onboarding.`,
-      `Economic willingness-to-pay exceeds customer acquisition cost in this specific intersection niche.`
+      `Target operators in ${domainB} will adopt tooling originating from ${domainA} without bespoke integration.`,
+      `Willingness-to-pay or grant funding justifies validation effort.`,
     ],
-    cheapTestExperiment: `Draft a 1-page speculative whitepaper or product brief describing how ${domainA} solves ${domainB}'s primary challenge; run a targeted poll or LinkedIn message campaign to 20 industry practitioners to measure response rate.`,
+    cheapTestExperiment: `Draft a 1-page problem brief showing how ${domainA} addresses a bottleneck in ${domainB}; test response rate with 15 target practitioners before writing production code.`,
     estimatedTimeframe: filters?.timeHorizon || "1-2 Years",
-    confidenceScore: 78,
+    evidenceTier:
+      liveEvidence.length > 0 ? "Verified Signal Grounded" : "Heuristic Synthesis (Demo)",
     recommendedCategory: category,
   };
 }

@@ -46,3 +46,10 @@ Thumbs.db
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local runtime persistence
+/data/
+*.db
+*.db-wal
+*.db-shm
+

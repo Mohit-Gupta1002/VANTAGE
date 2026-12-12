@@ -1,5 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SAVED_OPPORTUNITIES_STORE } from "@/lib/data/savedStore";
+import { getIntelligenceStore } from "@/lib/storage";
+import { sanitizeExternalText } from "@/lib/security/sanitize";
+import type { OpportunityStatus, UserOpportunityRecord } from "@/types";
+
+const VALID_STATUSES: OpportunityStatus[] = [
+  "discovered",
+  "investigating",
+  "validating",
+  "executing",
+  "archived",
+];
+
+interface PatchSavedBody {
+  status?: OpportunityStatus;
+  notes?: string;
+  nextAction?: string;
+  targetDate?: string;
+  progress?: number;
+  newExperiment?: {
+    date?: string;
+    hypothesis?: string;
+    result?: string;
+    learning?: string;
+  };
+}
 
 export async function PATCH(
   request: NextRequest,
@@ -7,42 +31,68 @@ export async function PATCH(
 ) {
   try {
     const { id } = await params;
-    const body = await request.json();
+    const body = (await request.json().catch(() => null)) as PatchSavedBody | null;
+    if (!body) {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
 
-    const recordIndex = SAVED_OPPORTUNITIES_STORE.findIndex(
-      (r) => r.id === id || r.opportunityId === id
-    );
+    const store = getIntelligenceStore();
+    const records = await store.getSavedOpportunities();
+    const current = records.find((r) => r.id === id || r.opportunityId === id);
 
-    if (recordIndex === -1) {
+    if (!current) {
       return NextResponse.json(
         { error: `User opportunity record '${id}' not found` },
         { status: 404 }
       );
     }
 
-    const current = SAVED_OPPORTUNITIES_STORE[recordIndex];
-    const updated = {
+    const nextProgress =
+      body.progress !== undefined && !Number.isNaN(Number(body.progress))
+        ? Math.max(0, Math.min(100, Number(body.progress)))
+        : current.progress;
+
+    const updated: UserOpportunityRecord = {
       ...current,
-      status: body.status ?? current.status,
-      notes: body.notes ?? current.notes,
-      nextAction: body.nextAction ?? current.nextAction,
-      targetDate: body.targetDate ?? current.targetDate,
-      progress: body.progress !== undefined ? Number(body.progress) : current.progress,
+      status:
+        body.status && VALID_STATUSES.includes(body.status) ? body.status : current.status,
+      notes: body.notes !== undefined ? sanitizeExternalText(body.notes, 2000) : current.notes,
+      nextAction:
+        body.nextAction !== undefined
+          ? sanitizeExternalText(body.nextAction, 400)
+          : current.nextAction,
+      targetDate:
+        body.targetDate !== undefined
+          ? sanitizeExternalText(body.targetDate, 40)
+          : current.targetDate,
+      progress: nextProgress,
       experiments: body.newExperiment
-        ? [...current.experiments, { ...body.newExperiment, id: `exp-${Date.now()}` }]
+        ? [
+            ...current.experiments,
+            {
+              id: `exp-${Date.now()}`,
+              date:
+                sanitizeExternalText(body.newExperiment.date, 30) ||
+                new Date().toISOString().split("T")[0],
+              hypothesis: sanitizeExternalText(body.newExperiment.hypothesis, 400),
+              result: sanitizeExternalText(body.newExperiment.result, 400),
+              learning: sanitizeExternalText(body.newExperiment.learning, 400),
+            },
+          ]
         : current.experiments,
       updatedAt: new Date().toISOString(),
     };
 
-    SAVED_OPPORTUNITIES_STORE[recordIndex] = updated;
+    await store.upsertSavedOpportunity(updated);
 
     return NextResponse.json({
       message: "Updated successfully",
       record: updated,
     });
-  } catch (error: any) {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json(
-      { error: "Failed to update record: " + (error?.message || "Unknown error") },
+      { error: `Failed to update record: ${message}` },
       { status: 500 }
     );
   }

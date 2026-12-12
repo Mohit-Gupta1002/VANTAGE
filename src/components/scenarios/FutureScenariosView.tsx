@@ -1,20 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
-import { FutureScenario, DomainType } from "@/types";
-import { RAW_FUTURE_SCENARIOS, DOMAINS_LIST } from "@/lib/data/seed";
+import type { FutureScenario } from "@/types";
+import { RAW_FUTURE_SCENARIOS } from "@/lib/data/seed";
 import {
   GitFork,
   TrendingUp,
   TrendingDown,
-  Clock,
-  Layers,
   ShieldAlert,
   Sparkles,
   Award,
   AlertTriangle,
-  Lightbulb,
-  CheckCircle,
 } from "lucide-react";
 
 interface FutureScenariosViewProps {

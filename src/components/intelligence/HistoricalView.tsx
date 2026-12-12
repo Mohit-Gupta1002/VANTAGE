@@ -1,18 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
-import { HistoricalEvent, DomainType } from "@/types";
-import { DOMAINS_LIST, RAW_HISTORICAL_EVENTS } from "@/lib/data/seed";
+import type { HistoricalEvent } from "@/types";
+import { DOMAINS_LIST } from "@/lib/data/domains";
+import { RAW_HISTORICAL_EVENTS } from "@/lib/data/seed";
 import {
   History,
-  Calendar,
-  Layers,
   ExternalLink,
   BookOpen,
   AlertCircle,
   Lightbulb,
   ShieldCheck,
-  TrendingUp,
 } from "lucide-react";
 
 interface HistoricalViewProps {

@@ -1,14 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { UserProfile } from "@/types";
+import type { UserProfile } from "@/types";
 import {
   Compass,
   LayoutDashboard,
   Radio,
   History,
   Layers,
-  Sparkles,
   GitFork,
   Bookmark,
   Kanban,
@@ -18,8 +17,7 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  Shield,
-  Zap,
+  RefreshCw,
 } from "lucide-react";
 
 export type NavTab =
@@ -39,6 +37,13 @@ interface AppShellProps {
   profile: UserProfile;
   savedCount: number;
   onOpenSearch: () => void;
+  dataMode: "auto" | "live" | "demo";
+  activeOrigin: "live" | "cached" | "demo";
+  onChangeDataMode: (mode: "live" | "demo") => void;
+  lastSyncedAt: string | null;
+  sourceHealthSummary: { total: number; healthy: number; degraded: number; failing: number };
+  isSyncing: boolean;
+  onTriggerSync: () => void;
   children: React.ReactNode;
 }
 
@@ -48,11 +53,17 @@ export function AppShell({
   profile,
   savedCount,
   onOpenSearch,
+  dataMode,
+  activeOrigin,
+  onChangeDataMode,
+  lastSyncedAt,
+  sourceHealthSummary,
+  isSyncing,
+  onTriggerSync,
   children,
 }: AppShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [isLiveMode, setIsLiveMode] = useState(false);
 
   const navItems: Array<{
     id: NavTab;
@@ -71,15 +82,27 @@ export function AppShell({
     { id: "profile", label: "Profile & Settings", icon: User },
   ];
 
+  const syncLabel = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "Never";
+
+  const isDemoActive = dataMode === "demo" || activeOrigin === "demo";
+
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-black">
       {/* Top Telemetry Header */}
-      <header className="sticky top-0 z-40 h-14 bg-[#090d14]/90 backdrop-blur-md border-b border-slate-800/80 px-4 flex items-center justify-between">
+      <header className="sticky top-0 z-40 h-14 bg-[#090d14]/90 backdrop-blur-md border-b border-slate-800/80 px-4 flex items-center justify-between gap-2">
         {/* Left branding */}
         <div className="flex items-center gap-3">
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className="md:hidden p-1.5 rounded-lg bg-slate-800 text-slate-300"
+            aria-label="Toggle menu"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -95,53 +118,87 @@ export function AppShell({
               VANTAGE
             </span>
             <span className="hidden sm:inline-block text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-              Intelligence OS
+              2.0 OS
             </span>
           </div>
         </div>
 
         {/* Center: Global Search trigger */}
-        <div className="flex-1 max-w-md mx-4 hidden sm:block">
+        <div className="flex-1 max-w-md mx-2 hidden sm:block">
           <button
             onClick={onOpenSearch}
             className="w-full flex items-center justify-between px-3.5 py-1.5 rounded-lg bg-[#0c1017] border border-slate-800 text-xs text-slate-400 hover:border-slate-700 hover:text-slate-300 transition"
           >
-            <span className="flex items-center gap-2">
-              <Search className="w-3.5 h-3.5 text-cyan-400" /> Ask VANTAGE or search signals, opportunities...
+            <span className="flex items-center gap-2 truncate">
+              <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">Search live opportunities, grants, signals...</span>
             </span>
-            <kbd className="font-mono text-[10px] bg-slate-800 px-1.5 py-0.5 rounded text-slate-400">
+            <kbd className="font-mono text-[10px] bg-slate-800 px-1.5 py-0.5 rounded text-slate-400 shrink-0">
               Ctrl+K
             </kbd>
           </button>
         </div>
 
         {/* Right Telemetry Controls */}
-        <div className="flex items-center gap-3 text-xs">
-          {/* Mobile search icon */}
+        <div className="flex items-center gap-2 text-xs">
           <button
             onClick={onOpenSearch}
             className="sm:hidden p-2 rounded-lg bg-slate-800 text-slate-300"
+            aria-label="Open search"
           >
             <Search className="w-4 h-4" />
           </button>
 
-          {/* Mode Switch: Demo vs Live API */}
-          <div className="flex items-center gap-1.5 bg-[#0c1017] border border-slate-800 rounded-lg p-1 text-[11px]">
+          {/* Source Health & Last Sync */}
+          <div className="hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#0c1017] border border-slate-800 text-[11px] font-mono">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                sourceHealthSummary.healthy > 0
+                  ? "bg-emerald-400"
+                  : sourceHealthSummary.failing > 0
+                  ? "bg-rose-400"
+                  : "bg-amber-400"
+              }`}
+            />
+            <span className="text-slate-300">
+              {sourceHealthSummary.healthy}/{sourceHealthSummary.total} sources
+            </span>
+            <span className="text-slate-600">•</span>
+            <span className="text-slate-400">Sync: {syncLabel}</span>
+          </div>
+
+          {/* Sync Live Sources Button */}
+          <button
+            onClick={onTriggerSync}
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-semibold text-[11px] transition disabled:opacity-60"
+            title="Fetch and persist live public intelligence sources"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
+            <span className="hidden md:inline">{isSyncing ? "Syncing..." : "Sync Live"}</span>
+          </button>
+
+          {/* Mode Switch: Demo vs Live */}
+          <div className="flex items-center gap-1 bg-[#0c1017] border border-slate-800 rounded-lg p-0.5 text-[11px]">
             <button
-              onClick={() => setIsLiveMode(false)}
-              className={`px-2 py-0.5 rounded transition ${
-                !isLiveMode ? "bg-cyan-500/20 text-cyan-300 font-bold" : "text-slate-500 hover:text-slate-300"
+              onClick={() => onChangeDataMode("demo")}
+              className={`px-2 py-1 rounded transition ${
+                isDemoActive
+                  ? "bg-amber-500/20 text-amber-300 font-bold"
+                  : "text-slate-500 hover:text-slate-300"
               }`}
             >
-              Demo Mode
+              DEMO
             </button>
             <button
-              onClick={() => setIsLiveMode(true)}
-              className={`px-2 py-0.5 rounded transition ${
-                isLiveMode ? "bg-emerald-500/20 text-emerald-300 font-bold" : "text-slate-500 hover:text-slate-300"
+              onClick={() => onChangeDataMode("live")}
+              className={`px-2 py-1 rounded transition ${
+                !isDemoActive
+                  ? "bg-emerald-500/20 text-emerald-300 font-bold"
+                  : "text-slate-500 hover:text-slate-300"
               }`}
             >
-              Live Telemetry
+              {activeOrigin === "cached" ? "CACHED" : "LIVE"}
             </button>
           </div>
 
@@ -168,7 +225,6 @@ export function AppShell({
             sidebarCollapsed ? "w-16" : "w-64"
           }`}
         >
-          {/* Navigation Links */}
           <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -198,11 +254,10 @@ export function AppShell({
             })}
           </nav>
 
-          {/* Sidebar Footer */}
           <div className="p-3 border-t border-slate-800/80 flex items-center justify-between">
             {!sidebarCollapsed && (
               <div className="text-[10px] text-slate-500 font-mono">
-                VANTAGE v1.0.4-MVP
+                VANTAGE v2.0 • Phase 1
               </div>
             )}
             <button

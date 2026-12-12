@@ -1,20 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import { UserProfile } from "@/types";
+import type { UserProfile } from "@/types";
 import {
   User,
-  Sliders,
-  Clock,
-  DollarSign,
   ShieldAlert,
   Dna,
   Save,
   CheckCircle2,
-  Plus,
   X,
   Target,
-  Sparkles,
 } from "lucide-react";
 
 interface ProfileSettingsViewProps {
@@ -141,7 +136,10 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    workDNA: { ...formData.workDNA, archetype: e.target.value as any },
+                    workDNA: {
+                      ...formData.workDNA,
+                      archetype: e.target.value as UserProfile["workDNA"]["archetype"],
+                    },
                   })
                 }
                 className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-2 text-white text-xs"
@@ -160,7 +158,10 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    workDNA: { ...formData.workDNA, workStyle: e.target.value as any },
+                    workDNA: {
+                      ...formData.workDNA,
+                      workStyle: e.target.value as UserProfile["workDNA"]["workStyle"],
+                    },
                   })
                 }
                 className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-2 text-white text-xs"
@@ -213,7 +214,12 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
               <label className="block text-slate-400 font-semibold mb-1">Capital / Budget Runway</label>
               <select
                 value={formData.capitalRange}
-                onChange={(e) => setFormData({ ...formData, capitalRange: e.target.value as any })}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    capitalRange: e.target.value as UserProfile["capitalRange"],
+                  })
+                }
                 className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-2 text-white text-xs"
               >
                 <option value="Bootstrap (<$1k)">Bootstrap (&lt;$1k)</option>
@@ -227,7 +233,12 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
               <label className="block text-slate-400 font-semibold mb-1">Risk Tolerance</label>
               <select
                 value={formData.riskTolerance}
-                onChange={(e) => setFormData({ ...formData, riskTolerance: e.target.value as any })}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    riskTolerance: e.target.value as UserProfile["riskTolerance"],
+                  })
+                }
                 className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-2 text-white text-xs"
               >
                 <option value="Conservative">Conservative</option>

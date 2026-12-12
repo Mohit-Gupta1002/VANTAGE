@@ -38,7 +38,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
   const [query, setQuery] = useState(initialQuery);
   const [domain, setDomain] = useState<string>("All");
   const [geography, setGeography] = useState<string>("All");
-  const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("hybrid_reranked");
+  const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("hybrid_rrf");
   const [showTrace, setShowTrace] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -272,6 +272,21 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                     <div className="space-y-2">
                       {report.claims.map((claim, idx) => (
                         <div key={idx} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                claim.verified
+                                  ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
+                                  : "bg-amber-950/50 text-amber-300 border-amber-700/50"
+                              }`}
+                            >
+                              {claim.verified ? "VERIFIED SUPPORT" : "UNVERIFIED CLAIM"} • Support{" "}
+                              {Math.round((claim.evidenceSupportScore ?? 0) * 100)}%
+                            </span>
+                            {claim.verificationNote && (
+                              <span className="text-[10px] text-amber-300">{claim.verificationNote}</span>
+                            )}
+                          </div>
                           <p className="text-slate-200">{claim.text}</p>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {claim.citations.map((cit) => (

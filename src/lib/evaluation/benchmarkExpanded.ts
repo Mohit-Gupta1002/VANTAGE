@@ -1,5 +1,10 @@
 import type { RawIngestedOpportunity } from "../ingestion/types";
 import { BENCHMARK_RAW_OPPORTUNITIES, type BenchmarkQueryCase } from "./benchmark";
+import {
+  LIVE_SNAPSHOT_OPPORTUNITIES,
+  LIVE_SNAPSHOT_QUERIES,
+  type AnnotatedBenchmarkRecord,
+} from "./liveSnapshotBenchmark";
 
 const AUDITED_EXTENDED_RECORDS: Array<RawIngestedOpportunity & { benchmarkId: string }> = [
   // --- 1. AI, ML & Systems Internships / Engineering (India & Global Remote) ---
@@ -1080,19 +1085,40 @@ function buildProgrammaticRecords(): Array<RawIngestedOpportunity & { benchmarkI
 
 const EXPANDED_COHORT_RECORDS = buildProgrammaticRecords();
 
-export const EXPANDED_BENCHMARK_OPPORTUNITIES: Array<
-  RawIngestedOpportunity & { benchmarkId: string }
-> = [
-  ...BENCHMARK_RAW_OPPORTUNITIES,
-  ...AUDITED_EXTENDED_RECORDS,
-  ...EXPANDED_COHORT_RECORDS,
+const ANNOTATED_CURATED_RECORDS: AnnotatedBenchmarkRecord[] = [
+  ...BENCHMARK_RAW_OPPORTUNITIES.map((r) => ({
+    ...r,
+    provenanceType: "curated_synthetic" as const,
+    humanReviewed: true,
+  })),
+  ...AUDITED_EXTENDED_RECORDS.map((r) => ({
+    ...r,
+    provenanceType: "curated_synthetic" as const,
+    humanReviewed: true,
+  })),
+  ...EXPANDED_COHORT_RECORDS.map((r) => ({
+    ...r,
+    provenanceType: "curated_synthetic" as const,
+    // Programmatic cohort records are explicitly NOT marked as manually human-reviewed;
+    // Domain specs (externalId exp-501..exp-510) were individually authored.
+    humanReviewed: Number(r.externalId.replace("exp-prog-", "").replace("exp-", "")) <= 510,
+  })),
+];
+
+export const EXPANDED_BENCHMARK_OPPORTUNITIES: AnnotatedBenchmarkRecord[] = [
+  ...LIVE_SNAPSHOT_OPPORTUNITIES,
+  ...ANNOTATED_CURATED_RECORDS,
 ];
 
 /**
- * Held-out 20-query evaluation suite (15 grounded multi-domain queries + 5 out-of-domain abstention tests)
- * separate from Phase 1's 10 queries in benchmark.ts.
+ * Held-out 25-query evaluation suite:
+ * - 15 curated synthetic multi-domain queries
+ * - 5 genuinely sourced live-snapshot queries (Confs.tech, Devpost, Grants.gov, Remotive, HN)
+ * - 5 out-of-domain abstention queries
+ * Entirely separate from Phase 1's 10 queries in benchmark.ts.
  */
 export const HELD_OUT_QUERIES: BenchmarkQueryCase[] = [
+  ...LIVE_SNAPSHOT_QUERIES,
   {
     id: "ho-1",
     query: "Bengaluru Indic speech and edge compiler AI internship",

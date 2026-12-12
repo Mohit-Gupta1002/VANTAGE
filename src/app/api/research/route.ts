@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { executeResearchQuery } from "@/lib/research";
-import { checkRateLimit, getClientIdentifier } from "@/lib/security/auth";
+import { checkRateLimit, getClientIdentifier, verifyWorkstationAuthorization } from "@/lib/security/auth";
+import { checkAiExecutionBudget } from "@/lib/security/budget";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
 import type { DomainType, OpportunityCategory, RemoteAvailability, RetrievalMode } from "@/types";
 
@@ -22,6 +23,7 @@ interface ResearchRequestBody {
   deepSynthesize?: boolean;
   retrievalMode?: RetrievalMode;
   enableGemini?: boolean;
+  requireLiveModel?: boolean;
 }
 
 export async function POST(request: NextRequest) {
@@ -48,7 +50,42 @@ export async function POST(request: NextRequest) {
     const retrievalMode: RetrievalMode =
       body?.retrievalMode && ALLOWED_RETRIEVAL_MODES.has(body.retrievalMode)
         ? body.retrievalMode
-        : "hybrid_reranked";
+        : "hybrid_rrf";
+
+    // Gate paid cloud Gemini model execution behind workstation auth & token/USD budget caps
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY?.trim() && !process.env.GEMINI_API_KEY.includes("your_")
+    );
+    const wantsGemini = (body?.enableGemini ?? true) && hasGeminiKey;
+    let allowGemini = false;
+    let authOrBudgetDisclosure: string | undefined;
+
+    if (wantsGemini) {
+      const auth = verifyWorkstationAuthorization(request);
+      if (!auth.authorized) {
+        if (body?.requireLiveModel) {
+          return NextResponse.json(
+            { error: auth.reason ?? "Workstation authentication required for live Gemini execution." },
+            { status: 401 }
+          );
+        }
+        authOrBudgetDisclosure =
+          "Cloud Gemini execution requires workstation authentication; ran deterministic offline fallback instead.";
+      } else {
+        const budget = checkAiExecutionBudget(0.01);
+        if (!budget.allowed) {
+          if (body?.requireLiveModel) {
+            return NextResponse.json(
+              { error: budget.reason ?? "Cloud AI budget limit exceeded." },
+              { status: 429 }
+            );
+          }
+          authOrBudgetDisclosure = `${budget.reason ?? "AI budget exceeded"} Executed deterministic offline fallback.`;
+        } else {
+          allowGemini = true;
+        }
+      }
+    }
 
     const report = await executeResearchQuery({
       query,
@@ -60,8 +97,14 @@ export async function POST(request: NextRequest) {
       includeDemoFallback: body?.includeDemoFallback ?? true,
       deepSynthesize: Boolean(body?.deepSynthesize),
       retrievalMode,
-      enableGemini: body?.enableGemini ?? true,
+      enableGemini: allowGemini,
     });
+
+    if (authOrBudgetDisclosure && report.executionTrace) {
+      report.executionTrace.fallbackDisclosure = report.executionTrace.fallbackDisclosure
+        ? `${authOrBudgetDisclosure} ${report.executionTrace.fallbackDisclosure}`
+        : authOrBudgetDisclosure;
+    }
 
     return NextResponse.json({ report });
   } catch (err) {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import { useState, useMemo } from "react";
 import type { DataFreshness, DomainType, Opportunity, RemoteAvailability, UserProfile } from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { ScoreDisplay } from "../shared/ScoreDisplay";

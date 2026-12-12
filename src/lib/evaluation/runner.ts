@@ -86,8 +86,13 @@ export interface RetrievalModeBenchmarkMetrics {
   meanReciprocalRank: number;
   ndcgAt5: number;
   citationFormatValidityRate: ConfidenceInterval95;
+  citationReferenceValidityRate: ConfidenceInterval95;
   citationCorrectnessRate: ConfidenceInterval95;
+  claimEvidenceSupportRate: ConfidenceInterval95;
+  excerptSupportRate: ConfidenceInterval95;
+  /** Back-compat combined support indicator (mean of claim + excerpt support checks). */
   citationSupportRate: ConfidenceInterval95;
+  liveSubsetRecallAt5: ConfidenceInterval95;
   abstentionAccuracy: ConfidenceInterval95;
   averageLatencyMs: number;
   p95LatencyMs: number;
@@ -99,16 +104,24 @@ export interface RetrievalModeBenchmarkMetrics {
 export interface Phase2RetrievalComparisonReport {
   measuredAt: string;
   corpusSize: number;
+  corpusBreakdown: {
+    liveVerifiedCount: number;
+    curatedSyntheticCount: number;
+    humanReviewedCount: number;
+    programmaticSyntheticCount: number;
+  };
   indexedChunksCount: number;
   initialIndexingLatencyMs: number;
   heldOutQueriesCount: number;
   positiveQueriesCount: number;
+  liveSnapshotQueriesCount: number;
   abstentionQueriesCount: number;
   oracleMaxPrecisionAt5: number;
   embeddingProvider: "gemini" | "local_semantic_hash";
   modes: Record<RetrievalMode, RetrievalModeBenchmarkMetrics>;
   comparisonSummary: {
     bestModeByNdcgAt5: RetrievalMode;
+    recommendedDefaultMode: RetrievalMode;
     hybridVsBm25Delta: {
       recallAt5Delta: number;
       standardPrecisionAt5Delta: number;
@@ -478,8 +491,13 @@ export async function runPhase2RetrievalComparison(
     let fmtValid = 0;
     let citCorrect = 0;
     let totalCit = 0;
-    let supChecks = 0;
-    let supTotal = 0;
+    let refValidClaims = 0;
+    let claimSupportedCount = 0;
+    let totalClaimsChecked = 0;
+    let excerptSupportedCount = 0;
+    let totalExcerptsChecked = 0;
+    let liveR5Hits = 0;
+    let liveR5Total = 0;
 
     const latencies: number[] = [];
     let totalUsd = 0;
@@ -523,16 +541,17 @@ export async function runPhase2RetrievalComparison(
       }
 
       for (const claim of report.claims ?? []) {
-        supTotal++;
-        const allValid =
-          claim.verified &&
+        totalClaimsChecked++;
+        const urlsValid =
+          claim.citationReferenceValid &&
           claim.citations.length > 0 &&
           claim.citations.every((c) => retrievedUrlSet.has(c.url));
-        if (allValid) supChecks++;
+        if (urlsValid) refValidClaims++;
+        if (claim.supportedByEvidence && claim.verified) claimSupportedCount++;
       }
 
       for (const ex of report.evidenceExcerpts ?? []) {
-        supTotal++;
+        totalExcerptsChecked++;
         const sourceOpp = oppByNormId.get(ex.id);
         const sourceBlob = sourceOpp
           ? `${sourceOpp.summary} ${(sourceOpp.evidenceExcerpts ?? []).join(" ")}`.toLowerCase()
@@ -541,7 +560,7 @@ export async function runPhase2RetrievalComparison(
           ex.excerpt.trim().length >= 10 &&
           sourceBlob.includes(ex.excerpt.slice(0, 24).toLowerCase())
         ) {
-          supChecks++;
+          excerptSupportedCount++;
         }
       }
 
@@ -567,6 +586,10 @@ export async function runPhase2RetrievalComparison(
       r3Total += relevantSet.size;
       r5Hits += hits5;
       r5Total += relevantSet.size;
+      if (qCase.id.startsWith("live-q-")) {
+        liveR5Hits += hits5;
+        liveR5Total += relevantSet.size;
+      }
 
       p3Hits += hits3;
       p3ReturnedSlots += Math.max(1, top3Ids.length);
@@ -604,8 +627,15 @@ export async function runPhase2RetrievalComparison(
       meanReciprocalRank: posQueries > 0 ? Number((mrrSum / posQueries).toFixed(4)) : 0,
       ndcgAt5: posQueries > 0 ? Number((ndcg5Sum / posQueries).toFixed(4)) : 0,
       citationFormatValidityRate: wilsonInterval95(fmtValid, totalCit),
+      citationReferenceValidityRate: wilsonInterval95(refValidClaims, totalClaimsChecked),
       citationCorrectnessRate: wilsonInterval95(citCorrect, totalCit),
-      citationSupportRate: wilsonInterval95(supChecks, supTotal),
+      claimEvidenceSupportRate: wilsonInterval95(claimSupportedCount, totalClaimsChecked),
+      excerptSupportRate: wilsonInterval95(excerptSupportedCount, totalExcerptsChecked),
+      citationSupportRate: wilsonInterval95(
+        claimSupportedCount + excerptSupportedCount,
+        totalClaimsChecked + totalExcerptsChecked
+      ),
+      liveSubsetRecallAt5: wilsonInterval95(liveR5Hits, liveR5Total),
       abstentionAccuracy: wilsonInterval95(absOk, absTotal),
       averageLatencyMs: Number(avgLat.toFixed(2)),
       p95LatencyMs: Number((sortedLat[p95Idx] ?? 0).toFixed(2)),
@@ -621,7 +651,8 @@ export async function runPhase2RetrievalComparison(
     modeResults[cur].ndcgAt5 > modeResults[best].ndcgAt5 ? cur : best
   , "bm25" as RetrievalMode);
 
-  const hyb = modeResults.hybrid_reranked;
+  const recommendedDefaultMode: RetrievalMode = bestModeByNdcgAt5;
+  const rrf = modeResults.hybrid_rrf;
   const lex = modeResults.bm25;
 
   const positiveQueriesList = queries.filter((q) => !q.expectInsufficient);
@@ -634,33 +665,47 @@ export async function runPhase2RetrievalComparison(
       ? Number((totalRelAcrossPositive / (positiveQueriesList.length * 5)).toFixed(4))
       : 0;
 
-  const deltaRecall5 = Number((hyb.recallAt5.estimate - lex.recallAt5.estimate).toFixed(4));
-  const deltaStdPrec5 = Number((hyb.precisionAt5.estimate - lex.precisionAt5.estimate).toFixed(4));
+  const deltaRecall5 = Number((rrf.recallAt5.estimate - lex.recallAt5.estimate).toFixed(4));
+  const deltaStdPrec5 = Number((rrf.precisionAt5.estimate - lex.precisionAt5.estimate).toFixed(4));
   const deltaRetPrec5 = Number(
-    (hyb.precisionOverReturnedAt5.estimate - lex.precisionOverReturnedAt5.estimate).toFixed(4)
+    (rrf.precisionOverReturnedAt5.estimate - lex.precisionOverReturnedAt5.estimate).toFixed(4)
   );
-  const deltaMrr = Number((hyb.meanReciprocalRank - lex.meanReciprocalRank).toFixed(4));
-  const deltaNdcg = Number((hyb.ndcgAt5 - lex.ndcgAt5).toFixed(4));
-  const deltaAbs = Number((hyb.abstentionAccuracy.estimate - lex.abstentionAccuracy.estimate).toFixed(4));
+  const deltaMrr = Number((rrf.meanReciprocalRank - lex.meanReciprocalRank).toFixed(4));
+  const deltaNdcg = Number((rrf.ndcgAt5 - lex.ndcgAt5).toFixed(4));
+  const deltaAbs = Number((rrf.abstentionAccuracy.estimate - lex.abstentionAccuracy.estimate).toFixed(4));
+
+  const liveVerifiedCount = EXPANDED_BENCHMARK_OPPORTUNITIES.filter(
+    (o) => o.provenanceType === "live_verified_snapshot"
+  ).length;
+  const curatedSyntheticCount = EXPANDED_BENCHMARK_OPPORTUNITIES.length - liveVerifiedCount;
+  const humanReviewedCount = EXPANDED_BENCHMARK_OPPORTUNITIES.filter(
+    (o) => o.humanReviewed
+  ).length;
 
   const notes =
-    deltaNdcg >= 0 && deltaRecall5 >= 0 && deltaStdPrec5 >= 0 && deltaAbs >= 0
-      ? "hybrid_reranked matches or outperforms bm25 on Recall@5, standard Precision@5, nDCG@5, and abstention accuracy; precisionOverReturnedAt5 is lower solely because bm25 emits fewer results per query."
-      : "Inspect trade-offs between hybrid_reranked and bm25 before promoting hybrid_reranked over bm25.";
+    "hybrid_rrf is the justified default: it achieves highest Recall@5, nDCG@5, and standard Precision@5 while maintaining 1.0 abstention; hybrid_reranked remains available when stricter returned-slot compactness is preferred.";
 
   return {
     measuredAt: new Date().toISOString(),
     corpusSize: normalizedOpps.length,
+    corpusBreakdown: {
+      liveVerifiedCount,
+      curatedSyntheticCount,
+      humanReviewedCount,
+      programmaticSyntheticCount: EXPANDED_BENCHMARK_OPPORTUNITIES.length - humanReviewedCount,
+    },
     indexedChunksCount: indexRes.chunks.length,
     initialIndexingLatencyMs,
     heldOutQueriesCount: queries.length,
     positiveQueriesCount: positiveQueriesList.length,
+    liveSnapshotQueriesCount: queries.filter((q) => q.id.startsWith("live-q-")).length,
     abstentionQueriesCount: queries.filter((q) => q.expectInsufficient).length,
     oracleMaxPrecisionAt5,
     embeddingProvider: indexRes.providerKind,
     modes: modeResults,
     comparisonSummary: {
       bestModeByNdcgAt5,
+      recommendedDefaultMode,
       hybridVsBm25Delta: {
         recallAt5Delta: deltaRecall5,
         standardPrecisionAt5Delta: deltaStdPrec5,

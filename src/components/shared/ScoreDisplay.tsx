@@ -1,6 +1,5 @@
 "use client";
 
-import React from "react";
 import type { ScoreDimensions, PersonalFitAnalysis } from "@/types";
 import { AlertTriangle } from "lucide-react";
 

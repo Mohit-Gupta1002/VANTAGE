@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { DomainType, IntersectionHypothesis, UserProfile } from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { RAW_INTERSECTIONS } from "@/lib/data/seed";

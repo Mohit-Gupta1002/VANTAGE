@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import { useState, useMemo } from "react";
 import type { DataFreshness, IntelligenceSignal, SourceHealthRecord } from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { DataOriginBadge } from "../shared/FreshnessBadge";

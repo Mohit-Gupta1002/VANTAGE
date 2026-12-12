@@ -1,5 +1,7 @@
 import type { ResearchClaim } from "../../types/index";
 import { logEvent } from "../logging/logger";
+import { tokenizeText } from "../research/bm25";
+import { recordAiSpend } from "../security/budget";
 
 export interface GroundedChunkInput {
   chunkId: string;
@@ -19,9 +21,18 @@ export interface SynthesisResult {
   estimatedUsd: number;
 }
 
+function extractNumericFactTokens(text: string): string[] {
+  const matches = text.toLowerCase().match(/\$?\b\d[\d,._]*\b/g) ?? [];
+  return matches
+    .map((m) => m.replace(/[$,_]/g, ""))
+    .filter((m) => m.length >= 2);
+}
+
 /**
- * Deterministic post-generation citation verifier.
- * Drops ungrounded chunk IDs and ensures every returned claim points to actual retrieved chunks.
+ * Deterministic post-generation citation & evidence verifier.
+ * Explicitly separates citation reference validity (does the cited chunk ID exist?)
+ * from actual claim-evidence support (does the cited chunk actually support the claim's propositions and figures?).
+ * Never marks a claim verified merely because its chunk ID exists.
  */
 export function verifyClaimsAgainstChunks(
   rawClaims: Array<{ text?: string; citedChunkIds?: string[] }>,
@@ -33,9 +44,8 @@ export function verifyClaimsAgainstChunks(
   for (const rc of rawClaims) {
     const text = (rc.text ?? "").trim();
     if (!text) continue;
-    const citedIds = Array.isArray(rc.citedChunkIds)
-      ? rc.citedChunkIds.filter((id) => chunkMap.has(id))
-      : [];
+    const requestedIds = Array.isArray(rc.citedChunkIds) ? rc.citedChunkIds : [];
+    const citedIds = requestedIds.filter((id) => chunkMap.has(id));
 
     if (citedIds.length === 0) continue;
 
@@ -50,11 +60,54 @@ export function verifyClaimsAgainstChunks(
       };
     });
 
+    const combinedEvidence = citations
+      .map((c) => `${c.title} ${c.sourceName} ${c.excerpt}`)
+      .join(" ");
+    const evidenceTokens = new Set(tokenizeText(combinedEvidence));
+    const claimTokens = Array.from(new Set(tokenizeText(text)));
+
+    const matchedCount = claimTokens.filter((t) => evidenceTokens.has(t)).length;
+    const tokenSupportRatio =
+      claimTokens.length > 0 ? matchedCount / claimTokens.length : 0;
+
+    // Verify any concrete numbers, years, or award amounts mentioned in the claim
+    const claimNums = extractNumericFactTokens(text);
+    const evidenceNumSet = new Set(extractNumericFactTokens(combinedEvidence));
+    const ungroundedNums = claimNums.filter((n) => !evidenceNumSet.has(n));
+
+    const evidenceSupportScore = Number(
+      Math.max(
+        0,
+        Math.min(1, tokenSupportRatio - (ungroundedNums.length > 0 ? 0.45 : 0))
+      ).toFixed(3)
+    );
+
+    const citationReferenceValid =
+      citedIds.length > 0 && citedIds.length === requestedIds.length;
+    const supportedByEvidence =
+      matchedCount >= 2 &&
+      tokenSupportRatio >= 0.35 &&
+      ungroundedNums.length === 0;
+    const verified = citationReferenceValid && supportedByEvidence;
+
+    let verificationNote: string | undefined;
+    if (!citationReferenceValid) {
+      verificationNote = "Partial citation reference mismatch (ungrounded chunk ID stripped).";
+    } else if (ungroundedNums.length > 0) {
+      verificationNote = `Claim cites unverified numeric value(s) absent from excerpt: ${ungroundedNums.join(", ")}.`;
+    } else if (!supportedByEvidence) {
+      verificationNote = `Low lexical entailment (${Math.round(tokenSupportRatio * 100)}%) against cited excerpt.`;
+    }
+
     verifiedClaims.push({
       text,
       citedChunkIds: citedIds,
+      citationReferenceValid,
+      evidenceSupportScore,
+      supportedByEvidence,
+      verificationNote,
       citations,
-      verified: true,
+      verified,
     });
   }
 
@@ -62,20 +115,11 @@ export function verifyClaimsAgainstChunks(
 }
 
 function buildExtractiveClaims(chunks: GroundedChunkInput[]): ResearchClaim[] {
-  return chunks.slice(0, 4).map((ch) => ({
+  const raw = chunks.slice(0, 4).map((ch) => ({
     text: `${ch.title} (${ch.sourceName}): ${ch.excerpt}`,
     citedChunkIds: [ch.chunkId],
-    citations: [
-      {
-        chunkId: ch.chunkId,
-        title: ch.title,
-        url: ch.url,
-        sourceName: ch.sourceName,
-        excerpt: ch.excerpt,
-      },
-    ],
-    verified: true,
   }));
+  return verifyClaimsAgainstChunks(raw, chunks);
 }
 
 /**
@@ -166,19 +210,21 @@ export async function synthesizeGroundedClaims(
       claims?: Array<{ text?: string; citedChunkIds?: string[] }>;
     };
 
-    const verified = verifyClaimsAgainstChunks(parsed.claims ?? [], chunks);
+    const evaluated = verifyClaimsAgainstChunks(parsed.claims ?? [], chunks);
+    const supported = evaluated.filter((c) => c.verified);
     const inTokens = data.usageMetadata?.promptTokenCount ?? Math.ceil(prompt.length / 4);
     const outTokens = data.usageMetadata?.candidatesTokenCount ?? Math.ceil(rawText.length / 4);
     const estimatedUsd = Number(
       (((inTokens / 1_000_000) * 0.15) + ((outTokens / 1_000_000) * 0.60)).toFixed(8)
     );
+    recordAiSpend(estimatedUsd);
 
-    if (verified.length === 0) {
+    if (supported.length === 0) {
       return {
         claims: buildExtractiveClaims(chunks),
         synthesisMode: "extractive_fallback",
         fallbackDisclosure:
-          "Gemini output lacked verifiable chunk citations; fell back to deterministic extractive claims.",
+          "Gemini output failed claim-evidence support verification; fell back to deterministic extractive claims.",
         llmInputTokens: inTokens,
         llmOutputTokens: outTokens,
         estimatedUsd,
@@ -186,7 +232,7 @@ export async function synthesizeGroundedClaims(
     }
 
     return {
-      claims: verified,
+      claims: supported,
       synthesisMode: "gemini_rag",
       llmInputTokens: inTokens,
       llmOutputTokens: outTokens,

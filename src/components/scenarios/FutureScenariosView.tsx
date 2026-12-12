@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { FutureScenario } from "@/types";
 import { RAW_FUTURE_SCENARIOS } from "@/lib/data/seed";
 import {

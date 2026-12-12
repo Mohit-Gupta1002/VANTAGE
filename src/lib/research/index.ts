@@ -169,7 +169,7 @@ export async function executeResearchQuery(
   const store = params.store ?? getIntelligenceStore();
   const cleanQuery = params.query.trim();
   const limit = Math.max(1, Math.min(20, params.limit ?? 6));
-  const requestedMode: RetrievalMode = params.retrievalMode ?? "hybrid_reranked";
+  const requestedMode: RetrievalMode = params.retrievalMode ?? "hybrid_rrf";
   const minVectorSimilarity = params.minVectorSimilarity ?? 0.38;
 
   const filter: RetrievalFilter = {

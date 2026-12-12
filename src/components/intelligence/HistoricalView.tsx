@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { HistoricalEvent } from "@/types";
 import { DOMAINS_LIST } from "@/lib/data/domains";
 import { RAW_HISTORICAL_EVENTS } from "@/lib/data/seed";

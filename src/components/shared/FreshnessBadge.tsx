@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { DataFreshness, RemoteAvailability, SourceQualityTier } from "@/types";
 import { Clock, Globe, Radio, ShieldCheck, AlertTriangle } from "lucide-react";
 

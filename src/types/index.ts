@@ -344,6 +344,10 @@ export interface ResearchEvidenceExcerpt {
 export interface ResearchClaim {
   text: string;
   citedChunkIds: string[];
+  citationReferenceValid: boolean;
+  evidenceSupportScore: number;
+  supportedByEvidence: boolean;
+  verificationNote?: string;
   citations: Array<{
     chunkId: string;
     title: string;

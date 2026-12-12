@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { Opportunity, OpportunityStatus } from "@/types";
 import { ScoreDisplay } from "../shared/ScoreDisplay";
 import {

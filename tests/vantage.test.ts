@@ -27,11 +27,18 @@ import { safeFetch } from "../src/lib/security/network";
 import { runEvaluationSuite, runPhase2RetrievalComparison } from "../src/lib/evaluation/runner";
 import {
   CachedEmbeddingService,
+  GeminiEmbeddingProvider,
   chunkOpportunity,
   ensureChunksIndexed,
   fuseWithRRF,
+  synthesizeGroundedClaims,
   verifyClaimsAgainstChunks,
 } from "../src/lib/rag";
+import {
+  checkAiExecutionBudget,
+  recordAiSpend,
+  resetAiBudgetForTests,
+} from "../src/lib/security/budget";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -543,10 +550,16 @@ test("Phase 2 RAG: metadata-aware chunking, SQLite chunk/embedding cache persist
   assert.equal(q2.cacheMisses, 0);
 
   // Citation verifier strips hallucinated chunk IDs
-  const verified = verifyClaimsAgainstChunks(
+  const results = verifyClaimsAgainstChunks(
     [
-      { text: "Grounded claim", citedChunkIds: [chunks[0].chunkId, "hallucinated#chunk"] },
-      { text: "Ungrounded claim", citedChunkIds: ["nonexistent#chunk"] },
+      {
+        text: "Bengaluru Agentic RAG Systems Hackathon builds evidence-grounded multi-agent RAG applications.",
+        citedChunkIds: [chunks[0].chunkId, "hallucinated#chunk"],
+      },
+      {
+        text: "Ungrounded claim",
+        citedChunkIds: ["nonexistent#chunk"],
+      },
     ],
     [
       {
@@ -559,8 +572,11 @@ test("Phase 2 RAG: metadata-aware chunking, SQLite chunk/embedding cache persist
       },
     ]
   );
-  assert.equal(verified.length, 1);
-  assert.deepEqual(verified[0].citedChunkIds, [chunks[0].chunkId]);
+  assert.equal(results.length, 1);
+  assert.deepEqual(results[0].citedChunkIds, [chunks[0].chunkId]);
+  assert.equal(results[0].citationReferenceValid, false);
+  assert.equal(results[0].supportedByEvidence, true);
+  assert.equal(results[0].verified, false);
 
   await store.close();
 });
@@ -631,17 +647,124 @@ test("Phase 2 Hybrid Retrieval & Grounded Research Execution Trace", async () =>
 
 test("Phase 2 Evaluation: >= 100 audited records 4-way comparison passes integrity gates", async () => {
   const phase2 = await runPhase2RetrievalComparison();
-  assert.ok(phase2.corpusSize >= 100, `Expected >= 100 records, got ${phase2.corpusSize}`);
-  assert.ok(phase2.heldOutQueriesCount >= 20);
-  assert.equal(phase2.modes.bm25.precisionAt5.sampleSize, 75);
-  assert.ok(phase2.modes.hybrid_reranked.precisionOverReturnedAt5.sampleSize < 75);
+  assert.ok(phase2.corpusSize >= 120, `Expected >= 120 records, got ${phase2.corpusSize}`);
+  assert.ok(phase2.corpusBreakdown.liveVerifiedCount >= 10);
+  assert.ok(phase2.corpusBreakdown.curatedSyntheticCount >= 100);
+  assert.ok(phase2.heldOutQueriesCount >= 25);
+  assert.equal(phase2.modes.bm25.precisionAt5.sampleSize, 100);
+  assert.ok(phase2.modes.hybrid_rrf.precisionOverReturnedAt5.sampleSize < 100);
   assert.ok(
-    phase2.modes.hybrid_reranked.precisionAt5.estimate >= phase2.modes.bm25.precisionAt5.estimate
+    phase2.modes.hybrid_rrf.precisionAt5.estimate >= phase2.modes.bm25.precisionAt5.estimate
   );
   assert.equal(phase2.modes.bm25.abstentionAccuracy.estimate, 1);
-  assert.equal(phase2.modes.hybrid_reranked.abstentionAccuracy.estimate, 1);
-  assert.equal(phase2.modes.hybrid_reranked.citationCorrectnessRate.estimate, 1);
-  assert.equal(phase2.modes.hybrid_reranked.citationSupportRate.estimate, 1);
-  assert.ok(phase2.modes.hybrid_reranked.recallAt5.estimate >= phase2.modes.bm25.recallAt5.estimate);
-  assert.ok(phase2.modes.hybrid_reranked.ndcgAt5 >= phase2.modes.bm25.ndcgAt5);
+  assert.equal(phase2.modes.hybrid_rrf.abstentionAccuracy.estimate, 1);
+  assert.equal(phase2.modes.hybrid_rrf.citationReferenceValidityRate.estimate, 1);
+  assert.equal(phase2.modes.hybrid_rrf.claimEvidenceSupportRate.estimate, 1);
+  assert.ok(phase2.modes.hybrid_rrf.recallAt5.estimate >= phase2.modes.bm25.recallAt5.estimate);
+  assert.ok(phase2.modes.hybrid_rrf.ndcgAt5 >= phase2.modes.bm25.ndcgAt5);
+  assert.ok(phase2.modes.hybrid_rrf.liveSubsetRecallAt5.estimate >= 0.85);
+});
+
+test("Phase 2 Remediation: citation reference validity separated from claim-evidence support & AI budget limits", async () => {
+  const groundedChunk = {
+    chunkId: "opp-1#overview",
+    docId: "opp-1",
+    title: "Bengaluru Agentic RAG Systems Hackathon",
+    sourceName: "Devpost",
+    url: "https://devpost.com/software/blr-rag-hack",
+    excerpt: "Build evidence-grounded multi-agent RAG applications in Bengaluru with $20,000 in prizes.",
+  };
+
+  const results = verifyClaimsAgainstChunks(
+    [
+      {
+        text: "Bengaluru Agentic RAG Systems Hackathon builds multi-agent RAG applications with $20,000 in prizes.",
+        citedChunkIds: ["opp-1#overview"],
+      },
+      {
+        // Valid chunk reference, but fabricated dollar amount ($999999) and unrelated text!
+        text: "This program awards $999999 for lunar mining operations.",
+        citedChunkIds: ["opp-1#overview"],
+      },
+    ],
+    [groundedChunk]
+  );
+
+  assert.equal(results.length, 2);
+  assert.equal(results[0].citationReferenceValid, true);
+  assert.equal(results[0].supportedByEvidence, true);
+  assert.equal(results[0].verified, true);
+
+  // Must NOT label contradicted claim as verified merely because citedChunkIds exists
+  assert.equal(results[1].citationReferenceValid, true);
+  assert.equal(results[1].supportedByEvidence, false);
+  assert.equal(results[1].verified, false);
+  assert.ok(results[1].verificationNote);
+
+  // AI spend budget enforcement
+  resetAiBudgetForTests();
+  assert.equal(checkAiExecutionBudget(0.05).allowed, true);
+  recordAiSpend(1.5);
+  assert.equal(checkAiExecutionBudget(0.05).allowed, false);
+  resetAiBudgetForTests();
+
+  // Mocked Gemini API boundary check for embeddings & grounded synthesis
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "mock-gemini-key-for-test";
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes("batchEmbedContents")) {
+      return new Response(
+        JSON.stringify({ embeddings: [{ values: [0.6, 0.8, 0] }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (u.includes("generateContent")) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      claims: [
+                        {
+                          text: "Bengaluru Agentic RAG Systems Hackathon offers $20,000 in prizes on Devpost.",
+                          citedChunkIds: ["opp-1#overview"],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 40 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    throw new Error(`Unexpected fetch URL in mock test: ${u}`);
+  }) as typeof fetch;
+
+  try {
+    const emb = new GeminiEmbeddingProvider("mock-gemini-key-for-test");
+    const vecs = await emb.embedBatch(["Bengaluru hackathon"]);
+    assert.deepEqual(vecs[0], [0.6, 0.8, 0]);
+
+    const synth = await synthesizeGroundedClaims("Bengaluru hackathon", [groundedChunk], {
+      enableGemini: true,
+    });
+    assert.equal(synth.synthesisMode, "gemini_rag");
+    assert.equal(synth.claims.length, 1);
+    assert.equal(synth.claims[0].verified, true);
+    assert.ok(synth.estimatedUsd > 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origKey;
+    resetAiBudgetForTests();
+  }
 });

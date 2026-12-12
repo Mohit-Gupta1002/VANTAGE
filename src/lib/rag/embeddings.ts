@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { tokenizeText } from "../research/bm25";
 import type { IntelligenceStore } from "../storage";
 import { logEvent } from "../logging/logger";
+import { recordAiSpend } from "../security/budget";
 
 export interface RagEmbeddingProvider {
   readonly providerKind: "gemini" | "local_semantic_hash";
@@ -240,6 +241,9 @@ export class CachedEmbeddingService {
 
     try {
       const result = await tryProvider(activeProvider);
+      if (result.estimatedUsd > 0) {
+        recordAiSpend(result.estimatedUsd);
+      }
       return { ...result, fallbackDisclosure };
     } catch (err) {
       logEvent("warn", "primary_embedding_failed_falling_back_to_local", {

@@ -36,7 +36,7 @@ jobs:
         run: npm run test:eval
 
       - name: Dependency audit (high/critical)
-        run: npm audit --audit-level=high || true
+        run: npm audit --audit-level=high
 
       - name: Production build
         run: npm run build

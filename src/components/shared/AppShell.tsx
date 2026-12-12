@@ -18,6 +18,8 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
+  Lock,
+  Unlock,
 } from "lucide-react";
 
 export type NavTab =
@@ -44,6 +46,9 @@ interface AppShellProps {
   sourceHealthSummary: { total: number; healthy: number; degraded: number; failing: number };
   isSyncing: boolean;
   onTriggerSync: () => void;
+  authRequired?: boolean;
+  isAuthenticated?: boolean;
+  onOpenAuthModal?: () => void;
   children: React.ReactNode;
 }
 
@@ -60,6 +65,9 @@ export function AppShell({
   sourceHealthSummary,
   isSyncing,
   onTriggerSync,
+  authRequired = false,
+  isAuthenticated = true,
+  onOpenAuthModal,
   children,
 }: AppShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -96,28 +104,28 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-black">
       {/* Top Telemetry Header */}
-      <header className="sticky top-0 z-40 h-14 bg-[#090d14]/90 backdrop-blur-md border-b border-slate-800/80 px-4 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-40 h-14 bg-[#090d14]/90 backdrop-blur-md border-b border-slate-800/80 px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 max-w-full overflow-x-clip">
         {/* Left branding */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden p-1.5 rounded-lg bg-slate-800 text-slate-300"
+            className="md:hidden p-1.5 rounded-lg bg-slate-800 text-slate-300 shrink-0"
             aria-label="Toggle menu"
           >
-            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            {mobileMenuOpen ? <X className="w-4 h-4 sm:w-5 sm:h-5" /> : <Menu className="w-4 h-4 sm:w-5 sm:h-5" />}
           </button>
 
           <div
             onClick={() => onSelectTab("overview")}
-            className="cursor-pointer flex items-center gap-2 group"
+            className="cursor-pointer flex items-center gap-1.5 sm:gap-2 group min-w-0"
           >
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center font-bold text-black text-sm shadow-md shadow-cyan-500/20 group-hover:scale-105 transition-transform">
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center font-bold text-black text-xs sm:text-sm shadow-md shadow-cyan-500/20 group-hover:scale-105 transition-transform shrink-0">
               V
             </div>
-            <span className="font-extrabold tracking-wider text-base sm:text-lg text-white">
+            <span className="font-extrabold tracking-wider text-sm sm:text-lg text-white truncate">
               VANTAGE
             </span>
-            <span className="hidden sm:inline-block text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+            <span className="hidden sm:inline-block text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
               2.0 OS
             </span>
           </div>
@@ -140,13 +148,13 @@ export function AppShell({
         </div>
 
         {/* Right Telemetry Controls */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0">
           <button
             onClick={onOpenSearch}
-            className="sm:hidden p-2 rounded-lg bg-slate-800 text-slate-300"
+            className="sm:hidden p-1.5 rounded-lg bg-slate-800 text-slate-300"
             aria-label="Open search"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-3.5 h-3.5" />
           </button>
 
           {/* Source Health & Last Sync */}
@@ -171,18 +179,19 @@ export function AppShell({
           <button
             onClick={onTriggerSync}
             disabled={isSyncing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-semibold text-[11px] transition disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-semibold text-[11px] transition disabled:opacity-60"
             title="Fetch and persist live public intelligence sources"
+            aria-label="Sync live sources"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
             <span className="hidden md:inline">{isSyncing ? "Syncing..." : "Sync Live"}</span>
           </button>
 
           {/* Mode Switch: Demo vs Live */}
-          <div className="flex items-center gap-1 bg-[#0c1017] border border-slate-800 rounded-lg p-0.5 text-[11px]">
+          <div className="flex items-center gap-0.5 sm:gap-1 bg-[#0c1017] border border-slate-800 rounded-lg p-0.5 text-[10px] sm:text-[11px]">
             <button
               onClick={() => onChangeDataMode("demo")}
-              className={`px-2 py-1 rounded transition ${
+              className={`px-1.5 sm:px-2 py-1 rounded transition ${
                 isDemoActive
                   ? "bg-amber-500/20 text-amber-300 font-bold"
                   : "text-slate-500 hover:text-slate-300"
@@ -192,7 +201,7 @@ export function AppShell({
             </button>
             <button
               onClick={() => onChangeDataMode("live")}
-              className={`px-2 py-1 rounded transition ${
+              className={`px-1.5 sm:px-2 py-1 rounded transition ${
                 !isDemoActive
                   ? "bg-emerald-500/20 text-emerald-300 font-bold"
                   : "text-slate-500 hover:text-slate-300"
@@ -201,6 +210,22 @@ export function AppShell({
               {activeOrigin === "cached" ? "CACHED" : "LIVE"}
             </button>
           </div>
+
+          {/* Auth Status Pill (when workstation token is enforced) */}
+          {authRequired && onOpenAuthModal && (
+            <button
+              onClick={onOpenAuthModal}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
+                isAuthenticated
+                  ? "bg-emerald-950/30 border-emerald-700/40 text-emerald-300"
+                  : "bg-amber-950/40 border-amber-500/50 text-amber-300 hover:bg-amber-900/40"
+              }`}
+              title={isAuthenticated ? "Workstation unlocked" : "Unlock workstation"}
+            >
+              {isAuthenticated ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+              <span className="hidden lg:inline">{isAuthenticated ? "Unlocked" : "Unlock"}</span>
+            </button>
+          )}
 
           {/* User Profile Pill */}
           <button
@@ -321,7 +346,7 @@ export function AppShell({
         )}
 
         {/* Main Content Area */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
           {children}
         </main>
       </div>

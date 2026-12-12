@@ -8,12 +8,14 @@ import {
 import { DEFAULT_USER_PROFILE } from "@/lib/data/profile";
 import { getAllSourceHealth } from "@/lib/ingestion";
 import { calculatePersonalFit } from "@/lib/scoring";
+import { verifyWorkstationAuthorization } from "@/lib/security/auth";
 import { getIntelligenceStore } from "@/lib/storage";
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const requestedMode = searchParams.get("mode") ?? "auto"; // "live" | "demo" | "auto"
+    const requestedMode = searchParams.get("mode") ?? "auto";
+    const auth = verifyWorkstationAuthorization(request);
 
     const store = getIntelligenceStore();
     const [persistedOpps, persistedSignals, stats, sourceHealth, storedProfile] = await Promise.all([
@@ -21,7 +23,7 @@ export async function GET(request: NextRequest) {
       store.getSignals(),
       store.getStats(),
       getAllSourceHealth(store),
-      store.getUserProfile(),
+      auth.authorized ? store.getUserProfile() : Promise.resolve(null),
     ]);
 
     const profile = storedProfile ?? DEFAULT_USER_PROFILE;
@@ -69,8 +71,13 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       dataMode,
+      authenticated: auth.authorized,
+      authRequired: auth.authRequired,
       lastSyncedAt: stats.lastSuccessfulSyncAt,
-      storageStats: stats,
+      storageStats: {
+        ...stats,
+        location: auth.authorized ? stats.location : "server-local",
+      },
       sourceHealthSummary: {
         total: sourceHealth.length,
         healthy: sourceHealth.filter((s) => s.status === "healthy").length,
@@ -82,12 +89,19 @@ export async function GET(request: NextRequest) {
       recommendedOpportunities: topOpps,
       featuredIntersections: RAW_INTERSECTIONS.slice(0, 2),
       actionQueue,
-      profileSummary: {
-        name: profile.name,
-        role: profile.role,
-        availableHours: profile.availableHours,
-        capitalRange: profile.capitalRange,
-      },
+      profileSummary: auth.authorized
+        ? {
+            name: profile.name,
+            role: profile.role,
+            availableHours: profile.availableHours,
+            capitalRange: profile.capitalRange,
+          }
+        : {
+            name: "Workstation Locked",
+            role: "Authenticate to load personal profile",
+            availableHours: null,
+            capitalRange: null,
+          },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";

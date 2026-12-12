@@ -5,6 +5,7 @@ import {
   parseSafeIsoDate,
 } from "../ingestion/normalize";
 import { executeResearchQuery } from "../research";
+import { getIntelligenceStore } from "../storage";
 import { JsonFileIntelligenceStore } from "../storage/jsonStore";
 import { SqliteIntelligenceStore } from "../storage/sqliteStore";
 import type { Opportunity } from "../../types/index";
@@ -22,6 +23,14 @@ export interface ConfidenceInterval95 {
   sampleSize: number;
 }
 
+export interface SourceAccessibilityReport {
+  probedAt: string;
+  sampledUrls: number;
+  reachableCount: number;
+  accessibilityRate: ConfidenceInterval95;
+  failures: Array<{ url: string; status: number | string }>;
+}
+
 export interface EvaluationMetricsReport {
   measuredAt: string;
   benchmarkOpportunitiesCount: number;
@@ -30,12 +39,18 @@ export interface EvaluationMetricsReport {
   retrievalRecallAt5: ConfidenceInterval95;
   meanReciprocalRank: number;
   falsePositiveAbstentionAccuracy: ConfidenceInterval95;
-  sourceCitationValidityRate: ConfidenceInterval95;
+  /** Checks whether every returned source citation has valid HTTPS URL + non-empty title format. */
+  citationFormatValidityRate: ConfidenceInterval95;
+  /** Checks whether every cited URL matches an actually retrieved opportunity/signal URL from the corpus. */
+  citationCorrectnessRate: ConfidenceInterval95;
+  /** Checks whether every retrieved match has a non-empty grounded excerpt matching source text. */
+  evidenceSupportRate: ConfidenceInterval95;
   duplicateDetectionAccuracy: ConfidenceInterval95;
   deadlineExtractionAccuracy: ConfidenceInterval95;
   eligibilityNonFabricationRate: ConfidenceInterval95;
   expiredClassificationAccuracy: ConfidenceInterval95;
   averageQueryLatencyMs: number;
+  sourceAccessibility?: SourceAccessibilityReport;
   queryDetails: Array<{
     queryId: string;
     query: string;
@@ -68,13 +83,65 @@ export function wilsonInterval95(successes: number, total: number): ConfidenceIn
   };
 }
 
-export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
+export async function probeLiveSourceAccessibility(maxUrls = 10): Promise<SourceAccessibilityReport> {
+  const store = getIntelligenceStore();
+  const opps = await store.getOpportunities({ includeExpired: false });
+  const urls = Array.from(
+    new Set(
+      opps
+        .map((o) => o.originalSourceUrl ?? o.evidence.supportingSources[0]?.url)
+        .filter((u): u is string => Boolean(u && u.startsWith("https://")))
+    )
+  ).slice(0, maxUrls);
+
+  let reachable = 0;
+  const failures: Array<{ url: string; status: number | string }> = [];
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        method: "HEAD",
+        redirect: "manual",
+        headers: { "User-Agent": "VANTAGE-Verifier/2.0" },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.status >= 200 && res.status < 400) {
+        reachable++;
+      } else if (res.status === 405) {
+        const getRes = await fetch(url, {
+          method: "GET",
+          redirect: "manual",
+          headers: { "User-Agent": "VANTAGE-Verifier/2.0" },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (getRes.status >= 200 && getRes.status < 400) reachable++;
+        else failures.push({ url, status: getRes.status });
+      } else {
+        failures.push({ url, status: res.status });
+      }
+    } catch (err) {
+      failures.push({ url, status: err instanceof Error ? err.message : "network_error" });
+    }
+  }
+
+  return {
+    probedAt: new Date().toISOString(),
+    sampledUrls: urls.length,
+    reachableCount: reachable,
+    accessibilityRate: wilsonInterval95(reachable, urls.length),
+    failures,
+  };
+}
+
+export async function runEvaluationSuite(options?: {
+  probeAccessibility?: boolean;
+}): Promise<EvaluationMetricsReport> {
   const store = new SqliteIntelligenceStore(":memory:");
   const nowIso = "2026-12-12T12:00:00.000Z";
 
-  // Map benchmarkId <-> deterministic normalized ID
   const bmIdToNormId = new Map<string, string>();
   const normIdToBmId = new Map<string, string>();
+  const oppByNormId = new Map<string, Opportunity>();
   const normalizedOpps: Opportunity[] = [];
 
   for (const raw of BENCHMARK_RAW_OPPORTUNITIES) {
@@ -83,13 +150,13 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
       normalizedOpps.push(norm);
       bmIdToNormId.set(raw.benchmarkId, norm.id);
       normIdToBmId.set(norm.id, raw.benchmarkId);
+      oppByNormId.set(norm.id, norm);
     }
   }
 
   await store.upsertOpportunities(normalizedOpps);
   await store.markExpiredOpportunities(nowIso);
 
-  // 1. Retrieval Recall@3, Recall@5, MRR, Abstention, Citation Validity, Query Latency
   let recall3Hits = 0;
   let recall3Total = 0;
   let recall5Hits = 0;
@@ -98,10 +165,15 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
   let positiveQueriesCount = 0;
   let abstentionSuccess = 0;
   let abstentionTotal = 0;
-  let validCitations = 0;
-  let totalCitations = 0;
-  let totalLatency = 0;
 
+  let formatValidCitations = 0;
+  let correctCitations = 0;
+  let totalCitations = 0;
+
+  let supportedExcerpts = 0;
+  let totalExcerpts = 0;
+
+  let totalLatency = 0;
   const queryDetails: EvaluationMetricsReport["queryDetails"] = [];
 
   for (const qCase of BENCHMARK_QUERIES) {
@@ -115,16 +187,35 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     const latencyMs = Date.now() - t0;
     totalLatency += latencyMs;
 
-    const retrievedBmIds = (report.matchedOpportunities ?? []).map(
-      (m) => normIdToBmId.get(m.id) ?? m.id
+    const matchedIds = (report.matchedOpportunities ?? []).map((m) => m.id);
+    const retrievedUrlSet = new Set(
+      matchedIds
+        .map((id) => oppByNormId.get(id)?.originalSourceUrl)
+        .filter((u): u is string => Boolean(u))
     );
 
     for (const src of report.sources) {
       totalCitations++;
-      if (src.url.startsWith("https://") && src.title.length > 0) {
-        validCitations++;
+      if (src.url.startsWith("https://") && src.title.trim().length > 0) {
+        formatValidCitations++;
+      }
+      if (retrievedUrlSet.has(src.url)) {
+        correctCitations++;
       }
     }
+
+    for (const ex of report.evidenceExcerpts ?? []) {
+      totalExcerpts++;
+      const sourceOpp = oppByNormId.get(ex.id);
+      const sourceBlob = sourceOpp
+        ? `${sourceOpp.summary} ${(sourceOpp.evidenceExcerpts ?? []).join(" ")}`.toLowerCase()
+        : "";
+      if (ex.excerpt.trim().length >= 10 && sourceBlob.includes(ex.excerpt.slice(0, 24).toLowerCase())) {
+        supportedExcerpts++;
+      }
+    }
+
+    const retrievedBmIds = matchedIds.map((id) => normIdToBmId.get(id) ?? id);
 
     if (qCase.expectInsufficient) {
       abstentionTotal++;
@@ -173,7 +264,6 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     });
   }
 
-  // 2. Duplicate Detection Accuracy
   let dupCorrect = 0;
   for (const pair of DUPLICATE_EVAL_PAIRS) {
     const normA = normalizeOpportunity(pair.a, nowIso)!;
@@ -185,7 +275,6 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     }
   }
 
-  // 3. Deadline Extraction Accuracy
   let deadlineCorrect = 0;
   for (const dc of DEADLINE_EVAL_CASES) {
     const extracted = dc.isRange
@@ -196,7 +285,6 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     }
   }
 
-  // 4. Eligibility Non-Fabrication (items with [] raw eligibility must stay [])
   const rawWithoutElig = BENCHMARK_RAW_OPPORTUNITIES.filter((r) => r.eligibilityCriteria.length === 0);
   let nonFabPass = 0;
   for (const raw of rawWithoutElig) {
@@ -206,7 +294,6 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     }
   }
 
-  // 5. Expired vs Active classification accuracy
   const storedAll = await store.getOpportunities({ includeExpired: true });
   let expiredChecksCorrect = 0;
   for (const opp of storedAll) {
@@ -218,8 +305,11 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
   }
 
   await store.close();
-  // Quick verification of JsonFileIntelligenceStore constructor reference (keeps typecheck clean)
   void JsonFileIntelligenceStore;
+
+  const sourceAccessibility = options?.probeAccessibility
+    ? await probeLiveSourceAccessibility(8)
+    : undefined;
 
   return {
     measuredAt: new Date().toISOString(),
@@ -229,12 +319,15 @@ export async function runEvaluationSuite(): Promise<EvaluationMetricsReport> {
     retrievalRecallAt5: wilsonInterval95(recall5Hits, recall5Total),
     meanReciprocalRank: positiveQueriesCount > 0 ? Number((mrrSum / positiveQueriesCount).toFixed(4)) : 0,
     falsePositiveAbstentionAccuracy: wilsonInterval95(abstentionSuccess, abstentionTotal),
-    sourceCitationValidityRate: wilsonInterval95(validCitations, totalCitations),
+    citationFormatValidityRate: wilsonInterval95(formatValidCitations, totalCitations),
+    citationCorrectnessRate: wilsonInterval95(correctCitations, totalCitations),
+    evidenceSupportRate: wilsonInterval95(supportedExcerpts, totalExcerpts),
     duplicateDetectionAccuracy: wilsonInterval95(dupCorrect, DUPLICATE_EVAL_PAIRS.length),
     deadlineExtractionAccuracy: wilsonInterval95(deadlineCorrect, DEADLINE_EVAL_CASES.length),
     eligibilityNonFabricationRate: wilsonInterval95(nonFabPass, rawWithoutElig.length),
     expiredClassificationAccuracy: wilsonInterval95(expiredChecksCorrect, storedAll.length),
     averageQueryLatencyMs: Number((totalLatency / BENCHMARK_QUERIES.length).toFixed(2)),
+    sourceAccessibility,
     queryDetails,
   };
 }

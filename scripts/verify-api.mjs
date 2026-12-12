@@ -1,34 +1,60 @@
 import assert from "node:assert";
 
 const BASE_URL = process.env.VANTAGE_BASE_URL || "http://localhost:3000";
+const TOKEN = process.env.VANTAGE_ADMIN_TOKEN || process.env.VANTAGE_INGEST_TOKEN || "";
 
 async function verify() {
   console.log(`=== VERIFYING VANTAGE LIVE HTTP ENDPOINTS (${BASE_URL}) ===`);
 
-  const getEndpoints = [
+  const authHeaders = TOKEN ? { "x-vantage-token": TOKEN } : {};
+
+  // Verify public read endpoints
+  const publicGets = [
     { url: `${BASE_URL}/`, name: "Root Dashboard HTML Page" },
-    { url: `${BASE_URL}/api/dashboard`, name: "GET /api/dashboard" },
+    { url: `${BASE_URL}/api/dashboard`, name: "GET /api/dashboard (public summary)" },
     { url: `${BASE_URL}/api/signals`, name: "GET /api/signals" },
-    { url: `${BASE_URL}/api/my-opportunities`, name: "GET /api/my-opportunities" },
     { url: `${BASE_URL}/api/ingestion/status`, name: "GET /api/ingestion/status" },
-    { url: `${BASE_URL}/api/profile`, name: "GET /api/profile" },
+    { url: `${BASE_URL}/api/auth/session`, name: "GET /api/auth/session" },
   ];
 
-  for (const ep of getEndpoints) {
+  for (const ep of publicGets) {
     const res = await fetch(ep.url);
     console.log(`✓ ${ep.name}: Status ${res.status} ${res.statusText}`);
     assert.strictEqual(res.status, 200, `${ep.name} should return 200`);
   }
 
-  // POST /api/ingestion/run (triggers live source sync or verifies auth)
-  {
-    const headers = { "Content-Type": "application/json" };
-    if (process.env.VANTAGE_INGEST_TOKEN) {
-      headers["x-vantage-ingest-token"] = process.env.VANTAGE_INGEST_TOKEN;
+  // Verify protected endpoints reject unauthenticated access when token is set
+  if (TOKEN) {
+    for (const protectedUrl of [
+      `${BASE_URL}/api/profile`,
+      `${BASE_URL}/api/my-opportunities`,
+    ]) {
+      const res = await fetch(protectedUrl);
+      console.log(`✓ Unauthenticated ${protectedUrl}: Status ${res.status} (expected 401)`);
+      assert.strictEqual(res.status, 401);
     }
+
+    const dashUnauth = await fetch(`${BASE_URL}/api/dashboard`).then((r) => r.json());
+    assert.strictEqual(dashUnauth.authenticated, false);
+    assert.strictEqual(dashUnauth.profileSummary?.name, "Workstation Locked");
+    console.log("✓ Unauthenticated /api/dashboard redacts private profileSummary");
+  }
+
+  // Verify authenticated protected reads
+  for (const ep of [
+    { url: `${BASE_URL}/api/profile`, name: "GET /api/profile (authenticated)" },
+    { url: `${BASE_URL}/api/my-opportunities`, name: "GET /api/my-opportunities (authenticated)" },
+  ]) {
+    const res = await fetch(ep.url, { headers: authHeaders });
+    console.log(`✓ ${ep.name}: Status ${res.status} ${res.statusText}`);
+    assert.strictEqual(res.status, 200);
+  }
+
+  // POST /api/ingestion/run
+  {
     const res = await fetch(`${BASE_URL}/api/ingestion/run`, {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ sourceIds: ["devpost_hackathons", "grants_gov", "confs_tech"] }),
     });
     const data = await res.json();
@@ -41,7 +67,7 @@ async function verify() {
   {
     const res = await fetch(`${BASE_URL}/api/opportunities/discover`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ mode: "live", includeExpired: true }),
     });
     const data = await res.json();
@@ -67,7 +93,7 @@ async function verify() {
     assert.ok(data.hypothesis);
   }
 
-  // POST /api/research (grounded query + unrelated abstention query)
+  // POST /api/research
   {
     const res = await fetch(`${BASE_URL}/api/research`, {
       method: "POST",
@@ -75,9 +101,8 @@ async function verify() {
       body: JSON.stringify({ query: "hackathon AI grant" }),
     });
     const data = await res.json();
-    console.log(`✓ POST /api/research (grounded): Status ${res.status}, EvidenceStatus=${data.report.evidenceStatus}, Matches=${data.report.matchedOpportunities?.length ?? 0}`);
+    console.log(`✓ POST /api/research (grounded): Status ${res.status}, EvidenceStatus=${data.report.evidenceStatus}`);
     assert.strictEqual(res.status, 200);
-    assert.ok(data.report);
 
     const resAbstain = await fetch(`${BASE_URL}/api/research`, {
       method: "POST",
@@ -107,7 +132,7 @@ async function verify() {
   {
     const resSave = await fetch(`${BASE_URL}/api/my-opportunities`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         opportunityId: "opp-003",
         status: "validating",
@@ -120,7 +145,7 @@ async function verify() {
 
     const resPatch = await fetch(`${BASE_URL}/api/my-opportunities/${dataSave.record.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         progress: 60,
         nextAction: "Execute 5 interviews",
@@ -131,7 +156,7 @@ async function verify() {
     assert.strictEqual(dataPatch.record.progress, 60);
   }
 
-  console.log("\nALL LIVE HTTP ENDPOINTS VERIFIED AND RESPONDING!");
+  console.log("\nALL LIVE HTTP ENDPOINTS & AUTH BOUNDARIES VERIFIED!");
 }
 
 verify().catch((err) => {

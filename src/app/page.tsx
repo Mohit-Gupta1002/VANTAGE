@@ -33,6 +33,8 @@ const STORAGE_KEY_PROFILE = "vantage_user_profile_v1";
 
 interface DashboardApiPayload {
   dataMode: "live" | "cached" | "demo";
+  authenticated?: boolean;
+  authRequired?: boolean;
   lastSyncedAt: string | null;
   storageStats: StorageStats;
   sourceHealthSummary: { total: number; healthy: number; degraded: number; failing: number };
@@ -63,6 +65,11 @@ export default function VantageApp() {
 
   const [selectedOpportunity, setSelectedOpportunity] = useState<Opportunity | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authTokenInput, setAuthTokenInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const fetchIntelligenceData = useCallback(
     async (profileToUse: UserProfile, requestedMode: "auto" | "live" | "demo") => {
@@ -91,6 +98,8 @@ export default function VantageApp() {
           setLastSyncedAt(dash.lastSyncedAt);
           setStorageStats(dash.storageStats);
           setSourceHealthSummary(dash.sourceHealthSummary);
+          setAuthRequired(Boolean(dash.authRequired));
+          setIsAuthenticated(dash.authenticated ?? true);
         }
 
         if (sigRes.ok) {
@@ -269,6 +278,29 @@ export default function VantageApp() {
   const savedOpportunityIds = savedRecords.map((r) => r.opportunityId);
   const savedOpportunities = opportunities.filter((o) => savedOpportunityIds.includes(o.id));
 
+  const handleUnlockWorkstation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    try {
+      const res = await fetch("/api/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: authTokenInput }),
+      });
+      const data = (await res.json()) as { authenticated?: boolean; error?: string };
+      if (!res.ok) {
+        setAuthError(data.error ?? "Authentication failed.");
+        return;
+      }
+      setIsAuthenticated(Boolean(data.authenticated));
+      setIsAuthModalOpen(false);
+      setAuthTokenInput("");
+      await fetchIntelligenceData(userProfile, dataMode);
+    } catch {
+      setAuthError("Network error while unlocking workstation.");
+    }
+  };
+
   return (
     <AppShell
       currentTab={currentTab}
@@ -283,6 +315,9 @@ export default function VantageApp() {
       sourceHealthSummary={sourceHealthSummary}
       isSyncing={isSyncing}
       onTriggerSync={() => handleTriggerSync()}
+      authRequired={authRequired}
+      isAuthenticated={isAuthenticated}
+      onOpenAuthModal={() => setIsAuthModalOpen(true)}
     >
       {currentTab === "overview" && (
         <OverviewView
@@ -389,6 +424,48 @@ export default function VantageApp() {
       )}
 
       <ResearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+
+      {isAuthModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <form
+            onSubmit={handleUnlockWorkstation}
+            className="w-full max-w-md bg-[#0c1017] border border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl"
+          >
+            <h2 className="text-base font-bold text-white">Unlock VANTAGE Workstation</h2>
+            <p className="text-xs text-slate-400">
+              Enter your server access token (VANTAGE_ADMIN_TOKEN) to access private profile, saved tracker, and live ingestion triggers via an HttpOnly session cookie.
+            </p>
+            {authError && (
+              <div className="p-2.5 rounded bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
+                {authError}
+              </div>
+            )}
+            <input
+              type="password"
+              value={authTokenInput}
+              onChange={(e) => setAuthTokenInput(e.target.value)}
+              placeholder="Workstation access token..."
+              className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAuthModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-xs font-bold text-black"
+              >
+                Unlock
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </AppShell>
   );
 }

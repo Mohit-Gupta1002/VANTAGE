@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const BASE_URL = process.env.VANTAGE_BASE_URL || "http://localhost:3000";
+
+async function launchBrowser() {
+  try {
+    return await chromium.launch({ channel: "msedge", headless: true });
+  } catch {
+    return await chromium.launch({ headless: true });
+  }
+}
+
+async function runBrowserVerification() {
+  console.log(`=== PLAYWRIGHT BROWSER VERIFICATION (${BASE_URL}) ===`);
+  const browser = await launchBrowser();
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const serverErrors = [];
+
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 500) {
+      serverErrors.push(`${res.status()} ${res.url()}`);
+    }
+  });
+
+  try {
+    // 1. Load Overview at Desktop 1440x900
+    await page.goto(BASE_URL, { waitUntil: "networkidle", timeout: 30_000 });
+    await page.waitForSelector("text=VANTAGE", { timeout: 10_000 });
+    await page.waitForSelector("text=Live Source Adapter Health", { timeout: 10_000 });
+
+    const desktopOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    assert.equal(desktopOverflow, false, "Desktop layout should not overflow horizontally");
+    console.log("✓ Desktop 1440x900 loaded with zero horizontal overflow");
+
+    // 2. Test DEMO vs LIVE toggle
+    await page.getByRole("button", { name: "DEMO", exact: true }).click();
+    await page.waitForSelector("text=Demonstration Dataset Active", { timeout: 10_000 });
+    console.log("✓ DEMO mode toggle renders explicit DEMO dataset banner");
+
+    await page.getByRole("button", { name: /^(LIVE|CACHED)$/ }).click();
+    await page.waitForSelector("text=Active Opportunities", { timeout: 10_000 });
+    console.log("✓ LIVE mode toggle restores live ingested opportunities");
+
+    // 3. Test Discover Opportunities + Filter + Dossier Explanation Panel
+    await page.getByRole("button", { name: "Discover Opportunities" }).click();
+    await page.waitForSelector("text=Opportunity Discovery Engine", { timeout: 10_000 });
+    await page.getByRole("button", { name: "Dossier" }).first().click();
+    await page.waitForSelector("text=Recommendation Explanation Panel", { timeout: 10_000 });
+    await page.waitForSelector("text=Why Relevant to You", { timeout: 5_000 });
+    await page.waitForSelector("text=Eligibility Satisfied", { timeout: 5_000 });
+    await page.waitForSelector("text=Eligibility Unknown", { timeout: 5_000 });
+    await page.getByRole("button", { name: "Close modal" }).click();
+    console.log("✓ Opportunity Discovery & Dossier Explanation Panel verified");
+
+    // 4. Test Intelligence Feed & Source Registry Cards
+    await page.getByRole("button", { name: "Intelligence Feed" }).click();
+    await page.waitForSelector("text=Source Registry & Ingestion Status", { timeout: 10_000 });
+    console.log("✓ Intelligence Feed & Source Registry verified");
+
+    // 5. Test Keyboard Accessibility: Tab focus + Ctrl+K Research Modal
+    await page.keyboard.press("Tab");
+    const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? "");
+    assert.ok(activeTag.length > 0, "Tab key should move focus to interactive element");
+
+    await page.keyboard.press("Control+k");
+    await page.waitForSelector("text=VANTAGE Evidence-Grounded Research Engine", { timeout: 5_000 });
+    const searchPlaceholder = "Query live opportunities, grants, fellowships, AI research...";
+    const inputFocused = await page.evaluate(
+      (ph) => document.activeElement?.getAttribute("placeholder") === ph,
+      searchPlaceholder
+    );
+    assert.equal(inputFocused, true, "Ctrl+K should open Research Modal and auto-focus search input");
+    console.log("✓ Keyboard shortcut Ctrl+K opens and focuses Research Modal");
+
+    // 6. Test the 5 Research Queries inside the Browser Modal
+    const queries = [
+      { q: "AI internships in Bengaluru", expectedBadge: /PARTIAL|GROUNDED|INSUFFICIENT/ },
+      { q: "Research opportunities for undergraduate students", expectedBadge: /GROUNDED/ },
+      { q: "Startup grants in India", expectedBadge: /INSUFFICIENT|PARTIAL/ },
+      { q: "Upcoming hackathons and developer events", expectedBadge: /GROUNDED/ },
+      { q: "underwater basket weaving championship antarctica", expectedBadge: /INSUFFICIENT/ },
+    ];
+
+    const searchInput = page.getByPlaceholder(searchPlaceholder);
+    const submitBtn = page.getByRole("button", { name: "Search & Rank" });
+
+    for (const item of queries) {
+      await searchInput.fill(item.q);
+      await submitBtn.click();
+      await page.waitForSelector(`text=Evidence-Grounded Intelligence Report: ${item.q}`, {
+        timeout: 15_000,
+      });
+      const modalText = await page.locator("div.fixed.inset-0").innerText();
+      assert.match(modalText, item.expectedBadge, `Query "${item.q}" badge mismatch`);
+      console.log(`✓ Browser Research Query verified: "${item.q}"`);
+    }
+
+    // Close Research Modal via close button
+    await page.locator("div.fixed.inset-0 button").first().click();
+
+    // 7. Test Responsive Mobile Layout (390x844)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    assert.equal(mobileOverflow, false, "Mobile 390px layout should not overflow horizontally");
+
+    const menuBtn = page.getByRole("button", { name: "Toggle menu" });
+    await menuBtn.click();
+    await page.waitForSelector("text=Navigation", { timeout: 5_000 });
+    await page.locator("div.fixed.inset-0").getByRole("button", { name: "Overview" }).click();
+    console.log("✓ Mobile 390x844 responsive drawer & zero horizontal overflow verified");
+
+    assert.equal(consoleErrors.length, 0, `Console errors observed: ${consoleErrors.join("; ")}`);
+    assert.equal(pageErrors.length, 0, `Page errors observed: ${pageErrors.join("; ")}`);
+    assert.equal(serverErrors.length, 0, `5xx responses observed: ${serverErrors.join("; ")}`);
+
+    console.log("\nALL PLAYWRIGHT BROWSER & ACCESSIBILITY CHECKS PASSED!");
+  } finally {
+    await browser.close();
+  }
+}
+
+runBrowserVerification().catch((err) => {
+  console.error("Browser verification failed:", err);
+  process.exit(1);
+});

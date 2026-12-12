@@ -1,10 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DEFAULT_USER_PROFILE } from "@/lib/data/profile";
 import { getIntelligenceStore } from "@/lib/storage";
+import { verifyWorkstationAuthorization } from "@/lib/security/auth";
 import { sanitizeExternalText, sanitizeStringArray } from "@/lib/security/sanitize";
 import type { UserProfile } from "@/types";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = verifyWorkstationAuthorization(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { error: auth.reason ?? "Authentication required to access profile." },
+      { status: 401 }
+    );
+  }
+
   try {
     const store = getIntelligenceStore();
     const profile = (await store.getUserProfile()) ?? DEFAULT_USER_PROFILE;
@@ -16,6 +25,14 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const auth = verifyWorkstationAuthorization(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { error: auth.reason ?? "Authentication required to update profile." },
+      { status: 401 }
+    );
+  }
+
   try {
     const body = (await request.json().catch(() => null)) as { profile?: UserProfile } | null;
     if (!body?.profile || typeof body.profile.name !== "string") {

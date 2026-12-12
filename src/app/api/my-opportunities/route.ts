@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { SAVED_OPPORTUNITIES_STORE } from "@/lib/data/savedStore";
 import { SEED_OPPORTUNITIES } from "@/lib/data/seed";
 import { getIntelligenceStore } from "@/lib/storage";
+import { verifyWorkstationAuthorization } from "@/lib/security/auth";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
 import type { OpportunityStatus, UserOpportunityRecord } from "@/types";
 
@@ -21,12 +22,19 @@ interface SaveOpportunityBody {
   targetDate?: string;
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = verifyWorkstationAuthorization(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { error: auth.reason ?? "Authentication required to view saved opportunities." },
+      { status: 401 }
+    );
+  }
+
   try {
     const store = getIntelligenceStore();
     let records = await store.getSavedOpportunities();
 
-    // Seed initial demo tracker items only on first empty read so tracker starts non-empty
     if (records.length === 0) {
       for (const seedRec of SAVED_OPPORTUNITIES_STORE) {
         await store.upsertSavedOpportunity(seedRec);
@@ -58,6 +66,14 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = verifyWorkstationAuthorization(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { error: auth.reason ?? "Authentication required to save opportunities." },
+      { status: 401 }
+    );
+  }
+
   try {
     const body = (await request.json().catch(() => null)) as SaveOpportunityBody | null;
     const opportunityId = sanitizeExternalText(body?.opportunityId, 120);

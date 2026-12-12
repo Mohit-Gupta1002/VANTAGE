@@ -11,7 +11,8 @@
     "test": "node --import ./scripts/ts-node-register.mjs --test tests/vantage.test.ts",
     "test:engine": "node scripts/test-engine.mjs",
     "test:eval": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs",
-    "verify:api": "node scripts/verify-api.mjs"
+    "verify:api": "node scripts/verify-api.mjs",
+    "verify:browser": "node scripts/verify-browser.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.62.0",
@@ -26,6 +27,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "^16.5.1",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

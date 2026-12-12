@@ -435,13 +435,57 @@ test("Personalization: explanation panel exposes satisfied vs unknown eligibilit
   assert.ok(fit.explanation.whyNow.includes("2027-01-10"));
 });
 
-test("Evaluation Harness: benchmark suite achieves strong recall, citation validity, and zero false-positive fabrication", async () => {
+test("Evaluation Harness: benchmark suite achieves strong recall, citation format/correctness, evidence support, and zero fabrication", async () => {
   const metrics = await runEvaluationSuite();
   assert.ok(metrics.retrievalRecallAt5.estimate >= 0.85, `Expected Recall@5 >= 0.85, got ${metrics.retrievalRecallAt5.estimate}`);
   assert.equal(metrics.falsePositiveAbstentionAccuracy.estimate, 1);
-  assert.equal(metrics.sourceCitationValidityRate.estimate, 1);
+  assert.equal(metrics.citationFormatValidityRate.estimate, 1);
+  assert.equal(metrics.citationCorrectnessRate.estimate, 1);
+  assert.equal(metrics.evidenceSupportRate.estimate, 1);
   assert.equal(metrics.duplicateDetectionAccuracy.estimate, 1);
   assert.equal(metrics.deadlineExtractionAccuracy.estimate, 1);
   assert.equal(metrics.eligibilityNonFabricationRate.estimate, 1);
   assert.equal(metrics.expiredClassificationAccuracy.estimate, 1);
+});
+
+test("Auth boundary: private endpoints enforce token/session in production and cookie signing rejects tampering", async () => {
+  const {
+    createSessionCookieValue,
+    verifySessionCookieValue,
+    verifyWorkstationAuthorization,
+    SESSION_COOKIE_NAME,
+  } = await import("../src/lib/security/auth");
+
+  const makeReq = (headersObj: Record<string, string>, cookieVal?: string) =>
+    ({
+      headers: new Headers(headersObj),
+      cookies: {
+        get: (name: string) =>
+          name === SESSION_COOKIE_NAME && cookieVal ? { name, value: cookieVal } : undefined,
+      },
+    }) as unknown as import("next/server").NextRequest;
+
+  const prevToken = process.env.VANTAGE_ADMIN_TOKEN;
+  process.env.VANTAGE_ADMIN_TOKEN = "test-secret-token-123";
+
+  try {
+    const cookieVal = createSessionCookieValue(600);
+    assert.equal(verifySessionCookieValue(cookieVal), true);
+    assert.equal(verifySessionCookieValue(`${cookieVal}tamper`), false);
+
+    const unauthReq = makeReq({ host: "localhost:3000" });
+    assert.equal(verifyWorkstationAuthorization(unauthReq).authorized, false);
+
+    const tokenReq = makeReq({
+      host: "localhost:3000",
+      authorization: "Bearer test-secret-token-123",
+    });
+    assert.equal(verifyWorkstationAuthorization(tokenReq).authorized, true);
+
+    const cookieReq = makeReq({ host: "localhost:3000" }, cookieVal);
+    assert.equal(verifyWorkstationAuthorization(cookieReq).authorized, true);
+  } finally {
+    if (prevToken === undefined) delete process.env.VANTAGE_ADMIN_TOKEN;
+    else process.env.VANTAGE_ADMIN_TOKEN = prevToken;
+  }
 });

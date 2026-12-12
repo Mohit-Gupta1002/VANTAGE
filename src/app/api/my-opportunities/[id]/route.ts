@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getIntelligenceStore } from "@/lib/storage";
+import { verifyWorkstationAuthorization } from "@/lib/security/auth";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
 import type { OpportunityStatus, UserOpportunityRecord } from "@/types";
 
@@ -29,6 +30,14 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = verifyWorkstationAuthorization(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { error: auth.reason ?? "Authentication required to update saved records." },
+      { status: 401 }
+    );
+  }
+
   try {
     const { id } = await params;
     const body = (await request.json().catch(() => null)) as PatchSavedBody | null;

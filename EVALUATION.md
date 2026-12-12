@@ -41,6 +41,20 @@ Measured live execution via `runIngestionPipeline()` on `2026-12-12`:
 - **Total Wall-Clock Duration**: 2,837 ms (bounded 3-worker concurrency)
 - **Records Persisted**: 119 unique opportunities + 29–30 live signals across repeated syncs; duplicates across runs cleanly suppressed (`154` duplicates skipped on immediate re-sync).
 
+| Source ID | Fetched | Persisted | Latency |
+|---|---|---|---|
+| `confs_tech` | 54 | 51 opportunities (3 in-batch dups skipped) | 216 ms |
+| `remotive_jobs` | 7 | 7 opportunities | 62 ms |
+| `arbeitnow_jobs` | 15 | 15 opportunities | 255 ms |
+| `arxiv_ai` | 10 | 10 signals | 54 ms |
+| `devpost_hackathons` | 20 | 20 opportunities | 761 ms |
+| `hf_daily_papers` | 10 | 10 signals | 370 ms |
+| `grants_gov` | 19 | 19 opportunities | 1,485 ms |
+| `hn_opportunities` | 17 | 7 opportunities, 9 signals (1 dup skipped) | 2,027 ms |
+
+### Outstanding Verification Limitations
+- **Interactive Browser Automation**: Automated Chrome DevTools MCP verification was blocked in this environment (`DevToolsActivePort` absent at `C:\Users\new\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`) and Playwright is not installed locally. Functional UI/API verification was completed via `next build` SSR checks, live HTTP endpoint verification (`scripts/verify-api.mjs`), and direct `POST /api/research` / `/api/dashboard` / `/api/opportunities/discover` calls against the running server.
+
 ---
 
 ## 4. Automated Regression Coverage (`tests/vantage.test.ts`)

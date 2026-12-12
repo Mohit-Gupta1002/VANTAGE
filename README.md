@@ -94,17 +94,28 @@ npm run start
 
 ---
 
-## 6. Known Limitations (Phase 1)
+## 6. Measured Phase 1 Verification & Security Status
 
-- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks (e.g., Vercel serverless functions) will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via the `IntelligenceStore` interface.
-- **Lexical Retrieval Baseline**: Phase 1 uses deterministic Okapi BM25 rather than vector embeddings; semantic synonyms without shared tokens require Phase 2 hybrid retrieval.
-- **Heuristic Eligibility Parsing**: Source APIs often omit structured eligibility constraints; VANTAGE marks unstated requirements in `eligibilityUnknown` rather than inferring them.
+- **Dependency Security (`npm audit`)**: `0` vulnerabilities across 368 packages (upgraded to `next@^16.5.1` and `eslint-config-next@^16.5.1`).
+- **Live Source Ingestion**: `8 / 8` public adapters verified (`119` unique opportunities + `29–30` live signals persisted in `./data/vantage.db`; `154` duplicates skipped on immediate re-sync).
+- **Automated Checks**: `tsc --noEmit` (`0` errors), `eslint` (`0` errors, `0` warnings), `tests/vantage.test.ts` (`8/8` passed), `scripts/test-engine.mjs` (`4/4` passed), `next build` (`14` routes built).
+- **Benchmark (`npm run test:eval`)**: `Recall@3 = 0.9000` (95% CI `[0.5958, 0.9821]`, $n=10$), `Recall@5 = 0.9000`, `MRR = 1.0000` ($n=8$), `False-Positive Abstention = 1.0000` ($n=2$), `Citation Validity = 1.0000` ($n=15$), `Duplicate Detection = 1.0000` ($n=4$), `Deadline Extraction = 1.0000` ($n=6$), `Average Query Latency = 1.5 ms`.
 
 ---
 
-## 7. Documentation Index
+## 7. Known Limitations (Phase 1)
 
-- [ARCHITECTURE.md](file:///ARCHITECTURE.md) — System design, data ingestion flow, persistence abstraction, and extension points
-- [EVALUATION.md](file:///EVALUATION.md) — Benchmark design, measured Phase 1 metrics, and confidence intervals
-- [SECURITY.md](file:///SECURITY.md) — Threat model, SSRF controls, prompt-injection neutralization, and endpoint protection
-- [ROADMAP.md](file:///ROADMAP.md) — Phases 2–5 roadmap inspired by DevFest Bengaluru 2026
+- **Local File Persistence**: SQLite (`./data/vantage.db`) and atomic JSON fallback run on the local filesystem. Serverless hosts with ephemeral disks (e.g., Vercel serverless functions) will not retain `./data/vantage.db` across cold starts; Phase 4 introduces PostgreSQL / Supabase via the `IntelligenceStore` interface.
+- **Lexical Retrieval Baseline**: Phase 1 uses deterministic Okapi BM25 rather than vector embeddings; semantic synonyms without shared tokens require Phase 2 hybrid retrieval.
+- **Source Coverage Gaps**: None of the 8 free public adapters natively index Indian government startup grants or dedicated Bengaluru company AI internship boards; queries targeting those niches honestly return `insufficient` or `partial` evidence until dedicated feeds are added.
+- **Heuristic Eligibility Parsing**: Source APIs often omit structured eligibility constraints; VANTAGE marks unstated requirements in `eligibilityUnknown` rather than inferring them.
+- **Curated Modules**: `HistoricalView`, `FutureScenariosView`, and `IntersectionLabView` domain shifts remain curated/heuristic baselines (with live signal enrichment in `IntersectionLabView`).
+
+---
+
+## 8. Documentation Index
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — System design, data ingestion flow, persistence abstraction, and extension points
+- [EVALUATION.md](./EVALUATION.md) — Benchmark design, measured Phase 1 metrics, and confidence intervals
+- [SECURITY.md](./SECURITY.md) — Threat model, SSRF controls, prompt-injection neutralization, and endpoint protection
+- [ROADMAP.md](./ROADMAP.md) — Phases 2–5 roadmap inspired by DevFest Bengaluru 2026

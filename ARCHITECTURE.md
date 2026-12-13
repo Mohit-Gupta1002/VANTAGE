@@ -1,92 +1,50 @@
-# VANTAGE 2.0 — System Architecture
+# VANTAGE 2.0 — System Architecture (Phases 1–5)
 
-## 1. Before vs. After Architecture
+## 1. End-to-End Architecture Diagram
 
-### Previous Architecture (v0.1 MVP)
-- **Client-coupled static data**: `src/app/page.tsx` imported `RAW_SIGNALS` and `SEED_OPPORTUNITIES` directly in client bundles.
-- **Ephemeral memory**: `SAVED_OPPORTUNITIES_STORE` was an in-memory JS array reset on every server restart.
-- **Unbounded fallback research**: `executeResearchQuery()` performed naive `.includes()` matching and silently fell back to returning the first 3 seed signals even when zero signals matched the query.
-- **No external ingestion, RAG, memory, or graph**: No adapters, no deduplication, no vector index, no cross-domain graph, and no session isolation.
-
-### New Architecture (v0.4 Phases 1–4 Persistent & Graph Intelligence)
 ```
-Public Sources (8 Allowlisted HTTPS APIs / Feeds)
+Public Sources (Devpost, Grants.gov, Confs.tech, Remotive, Arbeitnow, arXiv, HF Papers, HN)
+   │  [safeFetch(): HTTPS-only, host allowlist, DNS private-IP check, redirect <=2, timeout/retries]
+   ▼
+Modular Ingestion & Normalization (`src/lib/ingestion/`)
+   │  ├── sanitizeExternalText() HTML/prompt-injection stripper
+   │  ├── canonicalizeUrl() + sha256 canonical ID + deadline expiration check
+   │  └── Proactive Diff Engine (`src/lib/scheduler/briefing.ts`) [new opps + eligibility changes + deadlines]
+   ▼
+Storage Abstraction (`IntelligenceStore` -> `src/lib/storage/`)
+   ├── PostgresIntelligenceStore (`postgresStore.ts`) -> Migrations 001..004, PgPool, Transactions
+   │     ├── Space-isolated pgvector HNSW (`embedding_hash_256 vector(256)` vs `embedding_neural_768 vector(768)`)
+   │     └── Indexed Recursive CTE Knowledge Graph (`queryKgSubgraph` -> `WITH RECURSIVE graph_hop`)
+   ├── SqliteIntelligenceStore (`sqliteStore.ts`) -> Node 24 `node:sqlite` WAL + indexed SQL BFS
+   ├── JsonFileIntelligenceStore (`jsonStore.ts`) -> Atomic rename fallback
+   └── Non-Destructive Migrator (`migrateSqliteToPostgres.ts`) -> 11 tables + ID & SHA-256 content digests
    │
-   ▼  safeFetch() [HTTPS, Host Allowlist, DNS Private-IP Check, Timeout, Rate Limit]
-Source Adapters (src/lib/ingestion/adapters/*)
+   ├──► Redis & Caching (`src/lib/cache/redisCache.ts` + `MemoryCacheFallback`)
+   │      ├── Public query/freshness caching + post-ingestion cache invalidation
+   │      ├── Distributed worker lock (`acquireLock` via `SET key val EX ttl NX`)
+   │      └── Atomic Lua AI Spend & Rate Reservation (`reserveAiExecutionBudget` + `reconcileAiExecutionBudget`)
    │
-   ▼  sanitizeExternalText() + normalizeOpportunity() + deduplicateOpportunities()
-Storage Abstraction (IntelligenceStore -> src/lib/storage/)
-   │   ├── Primary Cloud/Prod: PostgresIntelligenceStore (pg Pool + pgvector HNSW + Migrations 001..004)
-   │   ├── Primary Local:      SqliteIntelligenceStore (node:sqlite WAL)
-   │   └── Fallback:           JsonFileIntelligenceStore (atomic rename + write lock)
+   ├──► Persistent 3-Tier Agent Memory (`src/lib/memory/agentMemoryStore.ts`)
+   │      └── `working` / `episodic` / `semantic` + consent gating + confirmed gate + single-operator boundary
    │
-   ├──► Post-Ingestion Vector Indexer (space-isolated: local_semantic_hash_256 OR gemini_neural_768)
-   ├──► Post-Ingestion Knowledge Graph Extractor (src/lib/graph/extractor.ts)
-   │      └── Entity Alias Resolution + Provenance (verified_evidence vs inferred_hypothesis) -> kg_entities / kg_edges
-   ├──► Redis Cache & Budget Layer (src/lib/cache/redisCache.ts + MemoryCacheFallback)
-   │      └── Query cache, source freshness cache, sliding-window rate/budget atomic INCRBYFLOAT
-   ├──► Persistent 3-Tier Agent Memory (src/lib/memory/agentMemoryStore.ts)
-   │      └── Working, Episodic & Semantic memory (strict user/workspace isolation + explicit consent gate)
-   ├──► Retrieval & Synthesis Engine (BM25 + pgvector/cosine + RRF + Graph RAG Multi-Hop Expansion)
-   ├──► MCP Layer (13 Read-Only Zod Tools + Approval-Gated propose_save_opportunity)
-   ├──► Python Google ADK Service (vantage-internal + vantage-egress networks, before/after callbacks, ModelArmor)
-   └──► Workstation UI (Knowledge Graph Explorer, Memory & Consent Panel, Evidence Panel & Observatory)
+   ├──► Autonomous Scheduler & Briefings (`src/lib/scheduler/`, `scripts/worker.mjs`)
+   │      └── Configurable/disable-able interval worker, 6 topic filters, strict opt-in external alert cap
+   │
+   ├──► Hybrid Edge-Cloud Router (`src/lib/models/hybridRouter.ts`, `browserNano.ts`)
+   │      └── Deterministic local extraction/ranking vs authorized cloud Gemini + real Chrome Prompt API probe
+   │
+   ├──► Agentic Layer (`adk_service/`, `src/lib/mcp/tools.ts`, `src/lib/agents/orchestrator.ts`)
+   │      └── Google ADK `SequentialAgent` + 13 read-only & 1 approval-gated MCP Zod tools + ModelArmorInspector
+   │
+   └──► OpenTelemetry & UI (`src/lib/observability/telemetry.ts`, `/api/health`, `/api/metrics`, Dark Workstation)
 ```
 
 ---
 
-## 2. Data Ingestion & Persistence (`src/lib/ingestion/` & `src/lib/storage/`)
+## 2. Core Subsystem Design Choices
 
-1. **Source Registry & Guarded Adapters**: Declares approved public HTTPS hosts (`src/lib/ingestion/registry.ts`), strips HTML/injection markers via `sanitizeExternalText()`, generates canonical SHA-256 IDs (`opp-live-<hash>`), marks past deadlines expired, and isolates per-source failures.
-2. **PostgreSQL & Versioned Migrations (`src/lib/storage/postgresStore.ts`, `migrations.ts`)**:
-   - **Migration `001_initial_core`**: `opportunities`, `signals`, `source_health`, `ingestion_runs`, `user_profiles`, `user_opportunities`.
-   - **Migration `002_rag_and_pgvector`**: `document_chunks`, `embedding_cache`, and dual space-isolated vector columns (`vector_hash_256 vector(256)` + `vector_neural_768 vector(768)`) with HNSW cosine indexes (`vector_cosine_ops`) so `local_semantic_hash_256` and `gemini_neural_768` vectors are never mixed in the same similarity space.
-   - **Migration `003_agent_memory_and_history`**: `agent_sessions`, `research_history`, `agent_memories`, `user_feedback`, `consent_settings` (scoped by `user_id` + `workspace_id`).
-   - **Migration `004_knowledge_graph`**: `kg_entities`, `kg_edges`, `kg_entity_aliases` with provenance fields (`extraction_method`, `verification_status`, `evidence_excerpt`, `source_record_id`, `confidence`), self-loop CHECK constraint (`source_entity_id <> target_entity_id`), and GIN/btree traversal indexes.
-3. **Non-Destructive Migration Utility (`src/lib/storage/migrateSqliteToPostgres.ts`, `scripts/migrate-pg.mjs`)**: Supports `--dry-run`, transactional upserts (`ON CONFLICT DO UPDATE` without wiping existing rows), and post-copy row-count integrity verification.
-
----
-
-## 3. Caching Layer & RedisVL Decision (`src/lib/cache/redisCache.ts`)
-
-- **`VantageCacheService` (`ioredis` + automatic `MemoryCacheFallback`)**:
-  - Caches public query results (`vantage:v4:qcache:<mode>:<hash>`), source freshness telemetry (`5m` TTL), research context, and atomic execution counters (`rateLimitCheck`, `reserveSpendAtomic`) with automatic batch invalidation (`invalidateQueryCaches()`) after every ingestion run.
-  - Private agent sessions and user memory entries are keyed strictly by `(userId, workspaceId)` and never shared across unrelated sessions.
-- **Why pgvector over RedisVL for VANTAGE Phase 4**: Evaluating RedisVL against `pgvector` showed that storing `document_chunks` + `embedding_cache` + relational metadata filters (`category`, `geography`, `isExpired`) alongside ACID transactions inside PostgreSQL avoids duplicating vector state across two engines while keeping single-digit millisecond cosine similarity search via HNSW indexes. Redis therefore focuses strictly on volatile hot caching, distributed rate limiting, and atomic AI spend accounting.
-
----
-
-## 4. Persistent Agent Memory (`src/lib/memory/agentMemoryStore.ts`)
-
-`AgentMemoryStore` implements three isolated tiers per `(userId, workspaceId)`:
-1. **Working Memory (`working`)**: Short-lived current task context & active exploration focus (24h retention).
-2. **Episodic Memory (`episodic`)**: Completed research briefings, verified claim counts, and saved/dismissed opportunity feedback (`user_feedback`).
-3. **Semantic Memory (`semantic`)**: Durable user preferences, strategic focus tags, and validated domain notes.
-
-- **Consent & Epistemic Hygiene**: All memory capture/updates consult explicit per-workspace consent flags (`allowWorkingMemory`, `allowEpisodicHistory`, `allowSemanticPreferences`, `allowInferredSuggestions`). Any automatically suggested item starts as `status: "inferred"` and is never promoted to `status: "confirmed"` without explicit user confirmation in `PATCH /api/memory` or `ProfileSettingsView.tsx`.
-
----
-
-## 5. Knowledge Graph & Graph RAG (`src/lib/graph/`)
-
-1. **Entity Extraction & Alias Normalization (`extractor.ts`)**: Extracts typed entities (`opportunity`, `organization`, `technology`, `industry`, `skill`, `research_topic`, `university`, `geography`, `government_program`, `regulation`, `historical_event`) with canonical alias mapping (e.g., `Bangalore` -> `geography:bengaluru`, `DPDP Act` -> `regulation:india dpdp act`) and duplicate deduplication.
-2. **Bounded Multi-Hop Traversal (`traversal.ts`)**: Executes SQL recursive CTEs in Postgres (`POSTGRES_BOUNDED_TRAVERSAL_SQL`, max depth 3, max fanout capped) and equivalent in-memory adjacency traversal in SQLite/JSON stores. Separates **`verified_evidence`** edges (supported by ingested records) from **`inferred_hypothesis`** co-occurrence edges and exposes `verifiedOnly` filtering.
-3. **Graph RAG Pipeline (`graphRag.ts`)**:
-   - Links query entities (anchored strictly to high-specificity concepts when present so generic hubs do not trigger false positives on out-of-domain queries).
-   - Expands 1–2 hop neighborhoods via BFS, extracts connected paths, applies degree-normalized specificity boosts on top of `hybrid_rrf` scores, retrieves linked cross-domain evidence chunks, and constructs explicit, evidence-grounded hypotheses citing underlying source records.
-
----
-
-## 6. ADK, MCP & Docker Networking (`adk_service/` + `src/lib/mcp/` + `docker-compose.yml`)
-
-- **MCP Tools (`13` Read-Only + `1` Gated Save)**: Adds `search_knowledge_graph`, `get_entity_relationships`, `retrieve_connected_evidence`, `retrieve_agent_memory` (auth-gated), `get_previous_research` (auth-gated), and `find_cross_domain_opportunities` alongside existing Phase 3 tools.
-- **Docker Compose Dual-Network Egress Fix**:
-  - `postgres` (`pgvector/pgvector:pg16`) and `redis:7-alpine` sit exclusively on `vantage-internal` (`internal: true`) with zero published host ports.
-  - `vantage-adk` joins both `vantage-internal` (internal web-to-ADK RPC) and `vantage-egress` (outbound HTTPS to `generativelanguage.googleapis.com` for live Gemini ADK execution) with zero host-exposed ports, `read_only: true`, `cap_drop: [ALL]`, and non-root container execution.
-
----
-
-## 7. Remaining Phase 5 Extension Points (`src/lib/architecture/extensions.ts`)
-
-- `HybridModelRouter` (edge Gemini Nano vs. cloud Gemini routing) and scheduled background cron automation remain scoped strictly to **Phase 5**.
+1. **Indexed Knowledge Graph Traversal (`queryKgSubgraph`)**: Instead of pulling truncated global `LIMIT 400` slices, both PostgreSQL (`WITH RECURSIVE graph_hop` joined on `idx_kg_edges_source` / `idx_kg_edges_target`) and SQLite (iterative SQL `IN (...)` hop queries) expand strictly from query-linked seed entities and compute global incident node degrees for hub down-weighting (`1 / sqrt(degree / 2)`).
+2. **Atomic AI Budget Reservation (`budget.ts`)**: Concurrent cloud Gemini or ADK requests execute a single-roundtrip Redis Lua script verifying `requestsLastHour + 1 <= maxRequestsPerHour` and `dailySpendUsd + reservedUsd <= maxDailyUsd` BEFORE calling external model endpoints, then reconcile (`reconcileAiExecutionBudget`) actual token spend or refund failed reservations.
+3. **Why pgvector over RedisVL**: Vectors share PostgreSQL schema/transactions with opportunities, chunks, and metadata filters via HNSW cosine indexes (`embedding_hash_256` and `embedding_neural_768`), reserving Redis exclusively for hot query caching, distributed locks, and atomic Lua counters.
+4. **Standards-Based Telemetry (`/api/health`, `/api/metrics`)**: Tracks W3C-compatible trace/span IDs, request latencies, auth failures, scheduled job health, tool errors, cache hit rates, and AI spend in JSON and Prometheus OpenMetrics text format without exposing private memory or hidden chain-of-thought.
+5. **Multi-Service Docker Compose Topology (`docker-compose.yml`)**: `postgres` (`pgvector:pg16`) and `redis` (`redis:7-alpine`, authenticated via `REDIS_PASSWORD`) run exclusively on `vantage-internal` (`internal: true`); `vantage-adk` bridges `vantage-internal` and `vantage-egress` for optional Gemini API calls with zero host-exposed ports; `vantage-worker` runs autonomous syncs with `vantage-internal` + `vantage-egress`; `vantage-web` binds strictly to `127.0.0.1:3000`.

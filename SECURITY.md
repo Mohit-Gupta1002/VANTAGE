@@ -1,36 +1,30 @@
-# VANTAGE 2.0 — Security & Reliability Architecture
+# VANTAGE 2.0 — Security & Privacy Threat Model (Release Candidate)
 
-## 1. Threat Model & Implemented Controls
+## 1. Authentication, Operator Identity & Authorization Boundary
 
-### A. Server-Side Request Forgery (SSRF) & Unsafe Redirects (`src/lib/security/network.ts`)
-- **Protocol & Host Enforcement**: Only `https:` to approved hosts in `SOURCE_REGISTRY` is allowed.
-- **Private & Metadata IP Blocking + DNS Rebinding Check**: Rejects loopback, RFC1918, `169.254.169.254`, CGNAT, and IPv6 ULA targets pre-fetch via `dns.lookup(host, { all: true })` and across manual redirect hops (`<= 2`).
+- **Server-Derived Operator Boundary (`src/lib/security/auth.ts`)**:
+  - Private & state-changing endpoints (`/api/profile`, `/api/my-opportunities`, `/api/my-opportunities/[id]`, `/api/memory`, `/api/history`, `/api/scheduler`, `/api/metrics`, `/api/internal/mcp`, `/api/agents/research`, `/api/ingestion/run`) require fail-closed workstation authorization (`VANTAGE_ADMIN_TOKEN` / `VANTAGE_INGEST_TOKEN` via timing-safe header check or `v2` HMAC-SHA256 `HttpOnly` `SameSite=Lax` cookie `vantage_session`).
+  - `resolveServerOperatorIdentity()` derives `userId` and `workspaceId` strictly from the authenticated server operator scope (`VANTAGE_OPERATOR_ID` / `VANTAGE_WORKSPACE_ID` or signed session cookie). **Caller-supplied `x-vantage-user` / `x-vantage-workspace` mismatch headers are explicitly rejected with HTTP `403`**. VANTAGE enforces a **single-operator workstation boundary** cleanly rather than claiming unauthenticated header-based multi-tenancy.
+  - Auth failures increment `authFailuresTotal` in operational telemetry (`/api/metrics`).
 
-### B. Untrusted Content & Prompt-Injection Defense (`src/lib/security/sanitize.ts`)
-- Strips HTML/script blocks, ASCII control chars, and LLM injection markers (`<|im_start|>`, `<|system|>`, `[INST]`, `ignore previous instructions`) from all ingested external metadata, user memory inputs, and Knowledge Graph entity strings.
+## 2. Web Security Headers, CSP & Injection Defense
 
-### C. Workstation Authentication & User/Workspace Isolation (`src/lib/security/auth.ts`)
-- **Private & Mutating Endpoints**: `/api/profile`, `/api/my-opportunities`, `/api/my-opportunities/[id]`, `/api/memory`, `/api/history`, `/api/opportunities/discover`, `/api/opportunities/[id]`, `/api/opportunities/[id]/evaluate`, `/api/internal/mcp`, and `/api/agents/research` require fail-closed authorization (`verifyWorkstationAuthorization()`): Bearer/header secret (`crypto.timingSafeEqual`) or HMAC-SHA256 `HttpOnly` cookie (`vantage_session`).
-- **Tenant & Workspace Memory Isolation (`src/lib/memory/agentMemoryStore.ts`)**: All `working`, `episodic`, `semantic` memory records, research histories, and consent policies are scoped by `(userId, workspaceId)`. Unauthenticated requests cannot read or mutate `/api/memory` or `/api/history`, and MCP tools `retrieve_agent_memory` and `get_previous_research` enforce strict authorization checks.
-- **Ingestion & Rate Limits**: `POST /api/ingestion/run` requires `VANTAGE_INGEST_TOKEN` (timing-safe, max 4/min). `POST /api/research` limits at 30/min per client.
+- **HTTP Security Headers (`next.config.ts`)**: Every route serves `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Cross-Origin-Opener-Policy: same-origin`, suppressed `X-Powered-By`, and `Content-Security-Policy` restricting `connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, and `base-uri 'self'`.
+- **Untrusted External Data & Prompt Injection (`src/lib/security/sanitize.ts`)**: Strips `<script>`, `<style>`, HTML tags, control chars, and LLM injection markers (`<|im_start|>`, `ignore previous instructions`) on ingestion and user inputs before retrieval or graph extraction.
+- **SSRF & DNS Rebinding (`src/lib/security/network.ts`)**: `safeFetch()` restricts ingestion exclusively to `https:` allowlisted domains, blocks loopback/RFC1918/CGNAT/link-local `169.254.169.254` IP ranges via pre-request `dns.lookup()`, and re-validates manual redirects (`<= 2` hops).
 
-### D. PostgreSQL, pgvector & Redis Data Security
-- **Parameterized Queries & Constraints (`src/lib/storage/postgresStore.ts`)**: 100% parameterized `pg` queries (`$1..$N`), transactional upserts/migrations, explicit self-loop prevention (`CHECK (source_entity_id <> target_entity_id)`), and zero dynamic SQL string interpolation of user inputs or IDs.
-- **Embedding Space Isolation (`src/lib/storage/pgvector.ts`)**: Deterministic feature-hashing vectors (`vector_hash_256 vector(256)`) and live neural Gemini embeddings (`vector_neural_768 vector(768)`) are persisted in separate typed columns and queried independently so untrusted fallback vectors never contaminate neural spaces.
-- **Redis Caching & Atomic Spend Budgets (`src/lib/cache/redisCache.ts`, `src/lib/security/budget.ts`)**:
-  - Cache entries are partitioned: public query/source caches never store private user profiles or memory slices; user sessions are keyed cleanly by session/user hash.
-  - Distributed AI budget accounting (`checkAiExecutionBudget` + `recordAiUsage`) uses atomic Redis `INCR` / `INCRBYFLOAT` with TTL fallback to local filesystem counters, capping hourly calls and daily spend (`$1.00 USD`).
+## 3. Atomic AI Spend Caps, ADK/MCP Guardrails & Consent
 
-### E. ADK, MCP & Container Network Hardening (`adk_service/` + `docker-compose.yml`)
-- **Tool Allowlists & Guardrails**: Exposes 13 read-only MCP/ADK tools + `propose_save_opportunity` requiring verified server context (`ctx.humanApproved` / `VANTAGE_MCP_HUMAN_APPROVED`), preventing caller argument spoofing. Arbitrary SQL (`run_sql`), shell, and unrestricted network tools are explicitly forbidden.
-- **Container Network Segmentation (`docker-compose.yml`)**:
-  - `postgres` (`pgvector/pgvector:pg16`) and `redis` (`redis:7-alpine`) operate exclusively on `vantage-internal` (`internal: true`) with zero published host ports and mandatory non-default `POSTGRES_PASSWORD` / `REDIS_PASSWORD` (`:?`).
-  - `vantage-adk` runs non-root (`USER vantage`), read-only filesystem, `cap_drop: [ALL]`, no host ports, connected to `vantage-internal` + `vantage-egress` (resolving Phase 3's internal-only network blocker for outbound Gemini API calls without exposing the ADK container to inbound traffic).
-  - Secret logging redaction (`src/lib/logging/logger.ts`, `adk_service/guardrails.py`) automatically masks tokens, passwords, `DATABASE_URL`, `REDIS_URL`, cookies, and `GEMINI_API_KEY`.
+- **Atomic Redis Lua Cost & Rate Caps (`src/lib/security/budget.ts`)**:
+  - `reserveAiExecutionBudget()` uses an atomic single-roundtrip Redis Lua script (and atomic in-memory reservation fallback) to enforce `VANTAGE_AI_MAX_HOURLY_REQUESTS` (`60`) and `VANTAGE_AI_MAX_DAILY_USD` (`$1.00 USD`) across `CachedEmbeddingService`, `synthesizeGroundedClaims`, `/api/research`, `/api/agents/research`, and `orchestrator.ts` — eliminating concurrent TOCTOU races and reconciling refunds on completion/failure via `reconcileAiExecutionBudget()`.
+- **ADK & MCP Least Privilege (`adk_service/guardrails.py`, `src/lib/mcp/tools.ts`)**:
+  - Exposes 13 strictly read-only Zod-validated tools (`run_sql`, arbitrary filesystem, and arbitrary shell/network tools forbidden).
+  - Mutating `propose_save_opportunity` checks server-verified `ctx.humanApproved` / `VANTAGE_MCP_HUMAN_APPROVED` (`409 blocked_approval` / `403 blocked_unauthorized`); caller/LLM arg spoofing is ignored.
+  - External worker alerts require explicit `externalAlertsOptIn: true` and strict daily caps (`externalMaxPerDay`). VANTAGE **never** submits applications or unsolicited external messages automatically.
+  - Investigated **Google Cloud Model Armor** (`VANTAGE_MODEL_ARMOR_ENDPOINT` optional integration contract) alongside local `ModelArmorInspector` deterministic screening so no paid GCP provisioning is required offline.
 
----
+## 4. Database Integrity, Container Hardening & Supply Chain Scanning
 
-## 2. Dependency Security Verification
-
-- `npm audit --audit-level=high`: **0 vulnerabilities** (`next@^16.5.1`, `pg@^8`, `ioredis@^5`, `@modelcontextprotocol/sdk`).
-- `.github/workflows/ci.yml` executes blocking `npm audit --audit-level=high` on every PR and push with zero `|| true` suppression.
+- **SQL & Vector Isolation**: 100% parameterized `pg` / `node:sqlite` queries, ACID transactions, non-destructive 11-table `migrateSqliteToPostgres` with ID + SHA-256 content checksum verification, self-loop `CHECK` constraint on `kg_edges`, and separate `embedding_hash_256` (`256`-d) vs `embedding_neural_768` (`768`-d) vector columns.
+- **Container & Compose Isolation (`docker-compose.yml`)**: `postgres` (`pgvector:pg16`) and `redis` (`redis:7-alpine`, password env + authenticated `REDISCLI_AUTH` ping healthcheck) bind zero host ports inside `vantage-internal: internal: true`; non-root `node` / `vantage` users with `cap_drop: [ALL]` and `no-new-privileges:true`; secret keys excluded via `.dockerignore` and `.gitignore`.
+- **Supply Chain & CI Gates (`.github/workflows/ci.yml`)**: Blocking `npm audit --audit-level=high` (`0` vulnerabilities), TypeScript, ESLint, Python `pytest`, live `pgvector`+`Redis` service tests, and full Docker Compose container build/restart checks.

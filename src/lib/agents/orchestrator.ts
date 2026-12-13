@@ -108,7 +108,7 @@ async function tryExternalAdkService(
         requestSaveId: opts.requestSaveId,
         allowLiveLlm: Boolean(opts.allowLiveLlm && opts.authorized),
       }),
-      signal: AbortSignal.timeout(25_000),
+      signal: AbortSignal.timeout(35_000),
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as Record<string, unknown>;

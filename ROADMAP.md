@@ -14,6 +14,6 @@ All five planned engineering phases of **VANTAGE 2.0** are now implemented and v
 
 ## Pending Owner Approvals & External Environment Gates
 
-1. **Live Gemini Inference (`GEMINI_API_KEY`)**: Configure a server-side `GEMINI_API_KEY` to activate live `768`-d `gemini-embedding-001` indexing, `gemini-3.5-flash-lite` grounded synthesis, and online Google ADK `LlmAgent` turns.
+1. **Live Gemini Inference (`GEMINI_API_KEY`)**: **Verified locally** (`gemini-embedding-001` `768`-d MRL, `gemini-3.5-flash-lite` Hybrid & Graph RAG, live Python Google ADK single/multi-agent `Runner`); public CI runners continue running deterministic offline suites without cloud API secrets.
 2. **OSS License Adoption**: Repository owner review & approval to add an open-source `LICENSE` (recommended: MIT).
 3. **Production Merge & Release Tag**: Repository owner approval before merging draft PR #1 (`feature/vantage-2-live-intelligence` -> `main`).

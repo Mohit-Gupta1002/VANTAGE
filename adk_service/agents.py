@@ -299,6 +299,10 @@ async def run_vantage_adk_workflow(
             fallback_disclosure = (
                 "Unauthenticated requests cannot invoke paid Gemini agent inference; ran deterministic read-only MCP tools."
             )
+        elif not allow_live_llm:
+            fallback_disclosure = (
+                "Live Gemini inference disabled by request (allowLiveLlm=false); ran deterministic MCP tools ($0.00 LLM inference)."
+            )
 
     # Deterministic ADK tool pipeline (primary when offline/unauth, or enriches live briefing with exact structured MCP data)
     tool_fns = build_adk_tools(mcp_bridge, human_approved=human_approved)

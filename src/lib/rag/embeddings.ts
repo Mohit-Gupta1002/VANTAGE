@@ -121,34 +121,53 @@ export class GeminiEmbeddingProvider implements RagEmbeddingProvider {
   public async embedBatch(texts: string[]): Promise<number[][]> {
     if (texts.length === 0) return [];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.modelId)}:batchEmbedContents`;
-    const requests = texts.map((text) => ({
-      model: `models/${this.modelId}`,
-      content: { parts: [{ text: text.slice(0, 2000) }] },
-      outputDimensionality: this.dimensions,
-    }));
+    const BATCH_SIZE = 90; // Gemini :batchEmbedContents caps batches at 100 requests
+    const out: number[][] = [];
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": this.apiKey,
-      },
-      body: JSON.stringify({ requests }),
-      signal: AbortSignal.timeout(12_000),
-    });
+    for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      const slice = texts.slice(i, i + BATCH_SIZE);
+      const requests = slice.map((text) => ({
+        model: `models/${this.modelId}`,
+        content: { parts: [{ text: text.slice(0, 2000) }] },
+        outputDimensionality: this.dimensions,
+      }));
 
-    if (!res.ok) {
-      throw new Error(`Gemini embedding request failed with HTTP ${res.status}`);
+      const doFetch = () =>
+        fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": this.apiKey,
+          },
+          body: JSON.stringify({ requests }),
+          signal: AbortSignal.timeout(15_000),
+        });
+
+      let res = await doFetch();
+      if (res.status === 429) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        res = await doFetch();
+      }
+
+      if (!res.ok) {
+        throw new Error(`Gemini embedding request failed with HTTP ${res.status}`);
+      }
+
+      const data = (await res.json()) as {
+        embeddings?: Array<{ values?: number[] }>;
+      };
+      const vectors = (data.embeddings ?? []).map((e) => e.values ?? []);
+      if (vectors.length !== slice.length || vectors.some((v) => v.length === 0)) {
+        throw new Error("Malformed Gemini embedding batch response");
+      }
+      for (const vec of vectors) {
+        out.push(normalizeL2(vec));
+      }
     }
-
-    const data = (await res.json()) as {
-      embeddings?: Array<{ values?: number[] }>;
-    };
-    const vectors = (data.embeddings ?? []).map((e) => e.values ?? []);
-    if (vectors.length !== texts.length || vectors.some((v) => v.length === 0)) {
-      throw new Error("Malformed Gemini embedding batch response");
-    }
-    return vectors.map(normalizeL2);
+    return out;
   }
 }
 
@@ -253,12 +272,17 @@ export class CachedEmbeddingService {
           reservationId = reservation.reservationId;
         }
         try {
-          const computed = await provider.embedBatch(missingTexts);
-          for (let m = 0; m < missingIndices.length; m++) {
-            const origIdx = missingIndices[m];
-            vectors[origIdx] = computed[m];
-            tokensProcessed += Math.max(1, Math.ceil(missingTexts[m].split(/\s+/).length * 1.3));
-            await this.store.setCachedEmbedding(provider.modelId, hashes[origIdx], computed[m]);
+          const CHUNK_SLICE = 90;
+          for (let offset = 0; offset < missingTexts.length; offset += CHUNK_SLICE) {
+            const sliceTexts = missingTexts.slice(offset, offset + CHUNK_SLICE);
+            const sliceIndices = missingIndices.slice(offset, offset + CHUNK_SLICE);
+            const computed = await provider.embedBatch(sliceTexts);
+            for (let m = 0; m < sliceIndices.length; m++) {
+              const origIdx = sliceIndices[m];
+              vectors[origIdx] = computed[m];
+              tokensProcessed += Math.max(1, Math.ceil(sliceTexts[m].split(/\s+/).length * 1.3));
+              await this.store.setCachedEmbedding(provider.modelId, hashes[origIdx], computed[m]);
+            }
           }
           actualUsd =
             provider.providerKind === "gemini"

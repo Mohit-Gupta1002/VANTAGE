@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -55,9 +55,14 @@ import {
   formatPgVectorLiteral,
   resolveEmbeddingSpace,
   assertCompatibleEmbeddingSpace,
+  resetIntelligenceStore,
 } from "../src/lib/storage";
 import type { PgPoolLike } from "../src/lib/storage/postgresStore";
-import { VantageCacheService, type RedisClientLike } from "../src/lib/cache/redisCache";
+import {
+  VantageCacheService,
+  getVantageCache,
+  type RedisClientLike,
+} from "../src/lib/cache/redisCache";
 import { AgentMemoryStore } from "../src/lib/memory/agentMemoryStore";
 import {
   extractKnowledgeGraphFromRecords,
@@ -1428,7 +1433,7 @@ test("Phase 4 Redis Cache & AgentMemoryStore: fallback, atomic counters, invalid
   }
 
   // 2. Test graceful fallback when Redis is unavailable
-  const memFallback = new VantageCacheService();
+  const memFallback = new VantageCacheService("memory_fallback");
   assert.equal(memFallback.getBackendKind(), "memory_fallback");
   await memFallback.setJson("vantage:q:local", { val: 42 }, 60);
   assert.equal((await memFallback.getJson<{ val: number }>("vantage:q:local"))?.val, 42);
@@ -1652,4 +1657,9 @@ test("Phase 4 Graph RAG: multi-hop reasoning across regulations, document intell
   assert.equal(p4.memoryAndCacheMetrics.staleCacheInvalidationPassed, true);
   assert.equal(p4.knowledgeGraphMetrics.adversarialFalseRelationshipRejectionRate.estimate, 1);
   assert.equal(p4.concurrencyAndCost.concurrentSucceededCount, 10);
+});
+
+after(async () => {
+  await resetIntelligenceStore();
+  await getVantageCache().close();
 });

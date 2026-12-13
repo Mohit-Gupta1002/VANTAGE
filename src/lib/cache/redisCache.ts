@@ -38,6 +38,12 @@ export class VantageCacheService {
   private redisHealthy = false;
 
   constructor(redisClientOrUrl?: RedisClientLike | string) {
+    if (redisClientOrUrl === "memory_fallback") {
+      this.redis = null;
+      this.redisHealthy = false;
+      return;
+    }
+
     if (redisClientOrUrl && typeof redisClientOrUrl !== "string") {
       this.redis = redisClientOrUrl;
       this.redisHealthy = true;
@@ -291,9 +297,16 @@ export class VantageCacheService {
   public async close(): Promise<void> {
     if (this.redis) {
       try {
-        await this.redis.quit();
+        await Promise.race([
+          this.redis.quit(),
+          new Promise((resolve) => setTimeout(resolve, 400)),
+        ]);
       } catch {
         // ignore close failure
+      }
+      const maybeDisconnect = this.redis as unknown as { disconnect?: () => void };
+      if (typeof maybeDisconnect.disconnect === "function") {
+        maybeDisconnect.disconnect();
       }
     }
   }

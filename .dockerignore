@@ -1,0 +1,14 @@
+node_modules
+.next
+.git
+.venv
+adk_service/.venv
+data
+.env
+.env.*
+!.env.example
+playwright-report
+test-results
+*.db
+*.db-*
+*.sqlite

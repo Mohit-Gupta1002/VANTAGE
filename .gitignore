@@ -46,3 +46,17 @@ Thumbs.db
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local runtime persistence
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# python virtualenvs & caches
+.venv/
+adk_service/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+

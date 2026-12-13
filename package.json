@@ -1,26 +1,44 @@
 {
   "name": "vantage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./scripts/ts-node-register.mjs --test tests/vantage.test.ts",
+    "test:engine": "node scripts/test-engine.mjs",
+    "test:eval": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs",
+    "test:eval:phase3": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase3",
+    "test:eval:phase4": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase4",
+    "test:eval:phase5": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase5",
+    "worker:once": "node --import ./scripts/ts-node-register.mjs scripts/worker.mjs --once --force",
+    "db:migrate:pg": "node --import ./scripts/ts-node-register.mjs scripts/migrate-pg.mjs",
+    "mcp:server": "node --import ./scripts/ts-node-register.mjs scripts/mcp-server.mjs",
+    "verify:api": "node scripts/verify-api.mjs",
+    "verify:browser": "node scripts/verify-browser.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ioredis": "^6.1.1",
     "lucide-react": "^1.62.0",
-    "next": "16.4.3",
+    "next": "^16.5.1",
+    "pg": "^8.23.1",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "^16.5.1",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

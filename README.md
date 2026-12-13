@@ -1,137 +1,113 @@
-# VANTAGE — AI-Powered Opportunity Intelligence Platform
+# VANTAGE 2.0 — Strategic Opportunity Intelligence Platform
 
-VANTAGE is an AI-powered strategic intelligence workstation that discovers, evaluates, connects, and prioritizes opportunities using historical intelligence, current signals, cross-domain analysis, future scenarios, and personal fit.
+[![VANTAGE CI](https://github.com/Mohit-Gupta1002/VANTAGE/actions/workflows/ci.yml/badge.svg?branch=feature/vantage-2-live-intelligence)](https://github.com/Mohit-Gupta1002/VANTAGE/actions/workflows/ci.yml)
 
----
-
-## 1. Core Architecture & Philosophy
-
-The platform connects four layers of strategic intelligence:
-- **Past (Historical Intelligence):** 10-year domain evolution timelines (2014–2026), structural inflection points, regulatory predecessors, recurring patterns, and limits of analogy.
-- **Present (Current Signals):** Real-time verified market developments across 10 strategic sectors with primary source traceability, publication dates, and evidence quality ratings.
-- **Future (Scenarios & Uncertainty):** Multi-horizon scenario matrices (1, 3, 5, 10 years) exploring Base, Upside, and Downside trajectories with early indicators to monitor.
-- **Personal Advantage:** Dynamic Personal Fit scoring calibrated against the user's specific Work DNA, skills, capital range, weekly time budget, risk tolerance, and personal constraints.
-
-### Core Principle
-$$\text{Discover} \longrightarrow \text{Connect} \longrightarrow \text{Evaluate} \longrightarrow \text{Prioritize} \longrightarrow \text{Execute} \longrightarrow \text{Learn}$$
+**VANTAGE 2.0** is an evidence-grounded strategic intelligence workstation that ingests, normalizes, verifies, persists, connects, prioritizes, and autonomously monitors real-world opportunities (hackathons, grants, fellowships, developer conferences, remote AI/ML engineering roles, and emerging research signals).
 
 ---
 
-## 2. Platform Modules
+## 1. Before vs. After Case Study (v0.1 MVP → v0.5 Phase 5)
 
-### A. Intelligence Dashboard (`/`)
-- Personalized daily strategic briefing
-- Action Queue (*What You Should Do Next*) with priority indicators and time estimates
-- Top recommended opportunities scored across 6 dimensions
-- Featured cross-domain intersection spotlight
-- Real-time emerging signal ticker
-
-### B. Current Intelligence Feed
-- 10 Strategic Sectors: Artificial Intelligence, Startups & VC, Finance & Economics, Education & Fellowships, Government Policy, Climate & Energy, Healthcare & Biotech, Real Estate & Infrastructure, Legaltech & Operations, Competitions & Grants.
-- Filter by domain, signal type (Regulatory, Breakthrough, Adoption Shift, Capital Influx, etc.), geography, and minimum evidence quality slider.
-- Direct links to primary regulatory filings and peer-reviewed sources.
-
-### C. Historical Intelligence (10-Year Evolution)
-- Chronological interactive timelines (2014–2026).
-- Sourced events, structural impact, key lessons for today, recurring patterns, and explicit limits of analogy.
-
-### D. Intersection Lab (Core Differentiator)
-- Multi-domain matrix selector (select 2 or more domains).
-- Structured 8-point convergence analysis:
-  1. What is changing in Domain A?
-  2. What is changing in Domain B?
-  3. Why do the developments interact?
-  4. Emerging unmet need and opportunity
-  5. Target beneficiaries
-  6. Supporting precedent evidence
-  7. Unverified assumptions to test
-  8. 7-day cheap validation experiment (cost <$100).
-
-### E. Opportunity Discovery & Dossiers
-- Categories: Startup & Business, Career & Skill, Research & Innovation, Investment Themes, Competitions & Grants, Emerging Industries & Gaps.
-- Dedicated Opportunity Dossier with tabs:
-  - **Overview**: Executive summary, domains, confidence level
-  - **Why It Matters**: Underlying change, historical context, current supporting signals, future implications
-  - **Evidence**: Verified sources, counter-evidence & bear case, key assumptions, data gaps
-  - **Value Capture**: Beneficiaries, business models, required skills, potential barriers, personal advantages/gaps
-  - **Execution Roadmap**: Immediate next step, 7-day validation plan, 30-day execution plan, milestones, success criteria
-  - **Score Breakdown**: Interactive dimension visualizers
-
-### F. Evidence Engine & Scoring Model
-Weighted opportunity score calculated on a 0–100 scale:
-- **Evidence Quality:** 25%
-- **Problem Strength:** 20%
-- **Timing & Momentum:** 15%
-- **Feasibility:** 15%
-- **Potential Value Creation:** 15%
-- **Strategic Differentiation:** 10%
-
-*Honesty Standard:* When evidence quality falls below 40 or citations count is 0, an explicit **"Insufficient Evidence"** warning badge is triggered rather than manufacturing precision.
-
-### G. Personal Advantage Engine & Work DNA
-- Profiles: Work DNA Archetype (Builder/Architect, Operator/Scaler, Researcher/Theorist, Dealmaker/Connector), work style, unfair advantages, skills, capital budget, available weekly hours, risk tolerance, goals, and constraints.
-- Real-time dynamic recalculation of personal fit scores across every opportunity.
-
-### H. Future Scenarios & Uncertainty Modeling
-- Base, Upside, and Downside trajectories across 1, 3, 5, and 10-year horizons.
-- Key drivers, early indicators to monitor, winners, losers, and invalidating assumptions.
-
-### I. Saved Intelligence & Action Tracker
-- Lifecycle status tracking: *Discovered* $\to$ *Investigating* $\to$ *Validating* $\to$ *Executing* $\to$ *Archived*.
-- Editable next actions, target dates, execution progress slider, and completed experiment logger (*Hypothesis $\to$ Result $\to$ Learning*).
-
-### J. Global Research Query Modal (`Ctrl+K`)
-- Ingests strategic questions and synthesizes multi-layer reports combining historical precedents, active signals, cross-domain connections, scenarios, and citations.
-
----
-
-## 3. Technology Stack
-
-- **Framework:** Next.js 16 (App Router, Turbopack)
-- **Language:** TypeScript 5 (Strict Mode)
-- **Styling:** Tailwind CSS (Workstation Dark Theme, HSL token palette)
-- **Icons:** Lucide React
-- **Persistence:** LocalStorage client synchronizer + Server REST API endpoints
-
----
-
-## 4. API Contracts
-
-| Method | Endpoint | Description |
+| Capability | Original Prototype (v0.1) | VANTAGE 2.0 Release Candidate (v0.5 Phases 1–5) |
 |---|---|---|
-| `GET` | `/api/dashboard` | Daily briefing, emerging signals, action queue |
-| `GET` | `/api/signals` | Filterable signals by domain, type, evidence quality, query |
-| `POST` | `/api/research` | Multi-layer strategic intelligence query synthesis |
-| `POST` | `/api/intersections` | Cross-domain convergence hypothesis generation |
-| `POST` | `/api/opportunities/discover` | Filtered & ranked opportunities with personal fit |
-| `GET` | `/api/opportunities/[id]` | Full detailed opportunity dossier |
-| `POST` | `/api/opportunities/[id]/evaluate` | Re-evaluates opportunity with custom weights or profile |
-| `POST` | `/api/scenarios` | Multi-horizon scenario analysis (Base, Upside, Downside) |
-| `GET` | `/api/my-opportunities` | Returns all saved opportunities and experiments |
-| `POST` | `/api/my-opportunities` | Saves opportunity to user tracker |
-| `PATCH` | `/api/my-opportunities/[id]` | Updates status, progress %, notes, and experiments |
+| **Data Sources** | Hardcoded static arrays in `seed.ts` | **8 live public adapters** (`Devpost`, `Grants.gov`, `Confs.tech`, `Remotive`, `Arbeitnow`, `arXiv`, `Hugging Face Daily Papers`, `Hacker News Algolia`) via SSRF-guarded `safeFetch()` |
+| **Persistence & Vectors** | In-memory array (`SAVED_OPPORTUNITIES_STORE`) | **`IntelligenceStore` abstraction**: **PostgreSQL 16 + pgvector** (`vector(256)` HNSW & `vector(768)` HNSW separated), **SQLite WAL**, and **Atomic JSON** + 11-table checksum-verified `migrateSqliteToPostgres` |
+| **Caching, Budgets & Memory** | None | **Redis** distributed locks (`SET NX EX`), atomic Lua rate/spend caps (`reserveAiExecutionBudget`), and single-operator boundary `AgentMemoryStore` (`working`/`episodic`/`semantic`, consent & confirmed gates) |
+| **Retrieval & Knowledge Graph** | `.includes()` fallback (`Recall@5 = 0.0755`) | **`Graph RAG` (`Recall@5 = 0.9623`, `Precision@5 = 0.3923`, `nDCG@5 = 0.9486`)** over indexed `queryKgSubgraph` recursive CTE + separated claim support verifier (`1.0000` across `n=104`) |
+| **Agents, MCP & Scheduling** | None | **Python Google ADK (`SequentialAgent` / `LlmAgent`)**, **13 read-only + 1 approval-gated MCP tools**, **Autonomous Cron Worker (`vantage-worker`)**, & **Proactive Notification Centre** |
+| **Observability, Security & UI** | Unprotected routes, 4 inline tests | Fail-closed auth + `403` identity-spoof rejection, **CSP headers**, **OpenTelemetry spans** (`/api/health`, `/api/metrics`), **WCAG 2.2 AA** skip-links/table graph view, & Playwright QA |
 
 ---
 
-## 5. Verification & Testing
+## 2. System Architecture Overview
 
-Run unit tests verifying scoring weights, insufficient evidence threshold, and personal fit logic:
-```bash
-node scripts/test-engine.mjs
+```mermaid
+flowchart TB
+  Sources["8 Allowlisted Public Sources (HTTPS)"] -->|safeFetch + sanitize| Ingest["Modular Ingestion & Normalization"]
+  Ingest --> Store["IntelligenceStore (PostgreSQL 16 + pgvector | SQLite WAL | JSON)"]
+  Ingest --> KG["Knowledge Graph Extractor & Alias Normalization"]
+  Worker["Autonomous Scheduler Worker (Redis SET NX Lock)"] --> Ingest
+  Worker --> Briefing["Proactive Briefings & Notification Centre"]
+  Store --> RAG["Hybrid RAG (BM25 + Vector HNSW + RRF) + Graph RAG CTE"]
+  Store --> Memory["3-Tier AgentMemoryStore (Operator Boundary)"]
+  RAG --> Router["Hybrid Edge-Cloud Model Router (Deterministic Local | Optional Gemini)"]
+  Router --> ADK["Python Google ADK Sidecar & 14 Scoped MCP Tools"]
+  ADK --> UI["Next.js 16 Dark Workstation UI + Telemetry (/api/health, /api/metrics)"]
 ```
 
-Run live HTTP endpoint verification:
-```bash
-node scripts/verify-api.mjs
-```
+---
 
-Build production bundle:
-```bash
-npm run build
-```
+## 3. Product Screenshots (Playwright Release Candidate Capture)
 
-Run development server:
+| Executive Overview & Live Adapter Health | Agent Execution Observatory & MCP Trace |
+|---|---|
+| ![VANTAGE Overview](./docs/screenshots/vantage-overview.png) | ![Agent Observatory](./docs/screenshots/vantage-research-observatory.png) |
+
+| Knowledge Graph Explorer (with Accessible Table Mode) | Proactive Intelligence & Autonomous Scheduler |
+|---|---|
+| ![Knowledge Graph Explorer](./docs/screenshots/vantage-knowledge-graph.png) | ![Proactive Alerts](./docs/screenshots/vantage-proactive-alerts.png) |
+
+---
+
+## 4. Measured 6-Way Benchmark Results (`npm run test:eval:phase5`)
+
+Evaluated across `138` total opportunities (`12` verified live snapshots + `126` synthetic/curated records) and `31` held-out queries (`53` relevance targets; executed deterministically offline at `$0.00` USD unless server `GEMINI_API_KEY` is provided):
+
+| System Architecture | Recall@5 | Live Subset R@5 (`n=12`) | Claim Support | Abstention Acc. | Multi-Hop | Unauth Reject | Avg Latency |
+|---|---|---|---|---|---|---|---|
+| `original_deterministic_v1` | `0.0755` | `0.2500` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.05 ms` |
+| `bm25_retrieval` | `0.8679` | `0.8750` | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `43.89 ms` |
+| `hybrid_rag` (`hybrid_rrf`) | `0.9434` | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `86.49 ms` |
+| **`graph_rag`** | **`0.9623`** | **`1.0000`** | **`1.0000`** | **`1.0000`** | **`1.0000`** | **`1.0000`** | `95.13 ms` |
+| `adk_single_agent` *(offline fallback)* | `1.0000` *(8-q)* | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `227.52 ms` |
+| `adk_multi_agent` *(offline fallback)* | `1.0000` *(8-q)* | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `1.0000` | `251.78 ms` |
+
+> Graph RAG achieves `Precision@5 = 0.3923` (`nDCG@5 = 0.9486`), outperforming `hybrid_rrf` (`0.3846` / `0.9441`) and `bm25` (`0.3538` / `0.9027`) after replacing truncated global KG slices with indexed query-specific `queryKgSubgraph` traversal.
+
+---
+
+## 5. Quick Start & Verification Commands
+
 ```bash
+git clone https://github.com/Mohit-Gupta1002/VANTAGE.git
+cd VANTAGE
+npm install
+cp .env.example .env.local
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) or [http://localhost:3001](http://localhost:3001) in your browser.
+For full production multi-container setup (`Next.js`, `Python ADK`, `PostgreSQL 16 + pgvector`, `Redis 7`, and `vantage-worker`), see [DEPLOYMENT.md](./DEPLOYMENT.md).
+
+| Command | Purpose |
+|---|---|
+| `npm run typecheck` | Strict TypeScript verification (`tsc --noEmit`) |
+| `npm run lint` | ESLint across app, APIs, components, and tests |
+| `npm test` | 24 unit, integration, security, Graph RAG & MCP protocol tests |
+| `npm run test:engine` | Core deterministic scoring regression suite (`4/4`) |
+| `npm run test:eval:phase5` | Full Phases 1–5 6-way evaluation suite |
+| `npm run worker:once` | Run a single distributed-locked monitoring worker tick (`--force`) |
+| `npm run db:migrate:pg` | Non-destructive SQLite→PostgreSQL+pgvector migration (`--dry-run` supported) |
+| `adk_service/.venv/Scripts/python -m pytest -v adk_service/tests` | Python Google ADK orchestrator, callbacks & FastAPI auth suite (`5/5`) |
+| `npm audit --audit-level=high` | Dependency vulnerability scan (`0` high/critical vulnerabilities) |
+| `npm run build` | Next.js 16 production build (`24` routes) |
+| `npm run verify:api` / `npm run verify:browser` | Live HTTP, CSP/auth & Playwright WCAG 2.2 AA verification |
+
+---
+
+## 6. Known Limitations & External Verification Scope
+
+- **Live Gemini Cloud Inference Verification**: Verified locally with server-side `.env.local` (`GEMINI_API_KEY`) across `gemini-embedding-001` (`768`-d MRL vectors), `gemini-3.5-flash-lite` Hybrid RAG & Graph RAG (`100%` verified claim support), live Python Google ADK single-agent & 4-agent workflows (`live_gemini_adk`), MCP stdio (`14` tools), and `$0.01` HTTP `429` budget enforcement. Public GitHub CI runners do not hold `GEMINI_API_KEY` secrets and run deterministic/offline fallback suites at `$0.00` cost. On Gemini Free Tier, bulk re-indexing of all `599` chunks slices `90`/batch and persists partial neural caches (`183` chunks) while transparently disclosing Free-Tier `429` fallback for any uncached tail.
+- **Browser Prompt API (Gemini Nano)**: `probeBrowserGeminiNano()` probes `window.LanguageModel` / `window.ai` exclusively inside client browsers; server/headless Node never fabricates Gemini Nano availability.
+- **Local Docker vs. CI Docker Compose**: Docker CLI is absent on this Windows workstation, so Docker Compose validation (`docker compose config`, `build`, authenticated Redis/Postgres health checks, Web↔ADK requests, worker health, and container restart persistence) is executed on GitHub Actions Linux (`verify-docker-compose`).
+- **License**: Released under the [MIT License](./LICENSE) (`Copyright (c) 2026 Mohit Gupta`).
+
+---
+
+## 7. Portfolio Documentation Index
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — System architecture across ingestion, storage, Redis locks/budgets, Graph RAG, ADK/MCP, hybrid routing & telemetry
+- [EVALUATION.md](./EVALUATION.md) — Benchmark methodology, Phases 1–5 measured tables, and adversarial findings
+- [SECURITY.md](./SECURITY.md) — Threat model, SSRF, CSP headers, single-operator auth boundary & container hardening
+- [DEPLOYMENT.md](./DEPLOYMENT.md) — Docker Compose, PostgreSQL/Redis, backups, credential rotation & production ops
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — Coding standards, test requirements & open-source license notice
+- [DEMO_SCRIPT.md](./DEMO_SCRIPT.md) — 3-minute engineering walkthrough script
+- [ROADMAP.md](./ROADMAP.md) — Phases 1–5 completion status & post-release items

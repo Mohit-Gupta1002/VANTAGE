@@ -2,25 +2,43 @@ import { NextRequest, NextResponse } from "next/server";
 import { SEED_OPPORTUNITIES } from "@/lib/data/seed";
 import { DEFAULT_USER_PROFILE } from "@/lib/data/profile";
 import { calculatePersonalFit } from "@/lib/scoring";
+import { verifyWorkstationAuthorization } from "@/lib/security/auth";
+import { getIntelligenceStore } from "@/lib/storage";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
-  const opp = SEED_OPPORTUNITIES.find((o) => o.id === id);
+  try {
+    const { id } = await params;
+    const auth = verifyWorkstationAuthorization(request);
+    const store = getIntelligenceStore();
+    const [storedOpp, storedProfile] = await Promise.all([
+      store.getOpportunityById(id),
+      auth.authorized ? store.getUserProfile() : Promise.resolve(null),
+    ]);
 
-  if (!opp) {
+    const opp = storedOpp ?? SEED_OPPORTUNITIES.find((o) => o.id === id);
+
+    if (!opp) {
+      return NextResponse.json(
+        { error: `Opportunity with id '${id}' not found` },
+        { status: 404 }
+      );
+    }
+
+    const profile = storedProfile ?? DEFAULT_USER_PROFILE;
+    const enriched = {
+      ...opp,
+      personalFit: calculatePersonalFit(opp, profile),
+    };
+
+    return NextResponse.json({ opportunity: enriched });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json(
-      { error: `Opportunity with id '${id}' not found` },
-      { status: 404 }
+      { error: `Failed to fetch opportunity: ${message}` },
+      { status: 500 }
     );
   }
-
-  const enriched = {
-    ...opp,
-    personalFit: calculatePersonalFit(opp, DEFAULT_USER_PROFILE),
-  };
-
-  return NextResponse.json({ opportunity: enriched });
 }

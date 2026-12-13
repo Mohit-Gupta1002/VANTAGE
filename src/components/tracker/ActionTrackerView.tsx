@@ -1,20 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
-import { UserOpportunityRecord, Opportunity, OpportunityStatus } from "@/types";
+import { useState } from "react";
+import type { UserOpportunityRecord, Opportunity, OpportunityStatus } from "@/types";
 import {
   Kanban,
-  CheckCircle,
-  Clock,
-  Calendar,
   Plus,
   Edit3,
   TestTube,
-  ChevronRight,
   Bookmark,
-  ExternalLink,
   Save,
-  Check,
 } from "lucide-react";
 
 interface ActionTrackerViewProps {
@@ -22,7 +16,9 @@ interface ActionTrackerViewProps {
   allOpportunities: Opportunity[];
   onUpdateRecord: (
     recordId: string,
-    updates: Partial<UserOpportunityRecord> & { newExperiment?: any }
+    updates: Partial<UserOpportunityRecord> & {
+      newExperiment?: { date?: string; hypothesis: string; result: string; learning: string };
+    }
   ) => void;
   onSelectOpportunity: (opp: Opportunity) => void;
 }

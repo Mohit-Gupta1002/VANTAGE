@@ -1,4 +1,4 @@
-import { UserProfile } from "@/types";
+import type { UserProfile } from "../../types/index";
 
 export const DEFAULT_USER_PROFILE: UserProfile = {
   id: "usr_vantage_default",

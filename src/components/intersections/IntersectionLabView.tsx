@@ -1,50 +1,56 @@
 "use client";
 
-import React, { useState } from "react";
-import { DomainType, IntersectionHypothesis, UserProfile } from "@/types";
-import { DOMAINS_LIST } from "@/lib/data/seed";
-import { analyzeDomainIntersection } from "@/lib/research/intersections";
+import { useState } from "react";
+import type { DomainType, IntersectionHypothesis, UserProfile } from "@/types";
+import { DOMAINS_LIST } from "@/lib/data/domains";
+import { RAW_INTERSECTIONS } from "@/lib/data/seed";
 import {
   Layers,
   Sparkles,
-  ArrowRight,
   TestTube,
   CheckCircle2,
   AlertTriangle,
   Lightbulb,
-  ShieldAlert,
   Sliders,
   RefreshCw,
-  Bookmark,
 } from "lucide-react";
 
 interface IntersectionLabViewProps {
   profile: UserProfile;
-  onExploreOpportunity?: (title: string) => void;
 }
 
-export function IntersectionLabView({ profile, onExploreOpportunity }: IntersectionLabViewProps) {
+export function IntersectionLabView({ profile }: IntersectionLabViewProps) {
   const [domainA, setDomainA] = useState<DomainType>("Artificial Intelligence");
   const [domainB, setDomainB] = useState<DomainType>("Legaltech & Operations");
   const [timeHorizon, setTimeHorizon] = useState("6-12 Months");
-  const [capital, setCapital] = useState(profile.capitalRange);
-  const [riskTolerance, setRiskTolerance] = useState(profile.riskTolerance);
+  const [capital, setCapital] = useState<UserProfile["capitalRange"]>(profile.capitalRange);
+  const [riskTolerance, setRiskTolerance] = useState<UserProfile["riskTolerance"]>(profile.riskTolerance);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
-  const [hypothesis, setHypothesis] = useState<IntersectionHypothesis>(() =>
-    analyzeDomainIntersection("Artificial Intelligence", "Legaltech & Operations")
-  );
+  const [hypothesis, setHypothesis] = useState<IntersectionHypothesis>(RAW_INTERSECTIONS[0]);
 
-  const handleRunAnalysis = () => {
+  const handleRunAnalysis = async () => {
     setIsSynthesizing(true);
-    setTimeout(() => {
-      const result = analyzeDomainIntersection(domainA, domainB, {
-        timeHorizon,
-        capital,
-        riskTolerance,
+    try {
+      const res = await fetch("/api/intersections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domainA,
+          domainB,
+          timeHorizon,
+          capital,
+          riskTolerance,
+        }),
       });
-      setHypothesis(result);
+      if (res.ok) {
+        const data = (await res.json()) as { hypothesis?: IntersectionHypothesis };
+        if (data.hypothesis) {
+          setHypothesis(data.hypothesis);
+        }
+      }
+    } finally {
       setIsSynthesizing(false);
-    }, 400);
+    }
   };
 
   const swapDomains = () => {
@@ -55,19 +61,18 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-800">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2">
             <Layers className="w-6 h-6 text-cyan-400" /> Intersection Lab
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Synthesize non-obvious opportunities at the convergence of disparate domains, backed by verified structural shifts and cheap test experiments.
+            Cross-domain convergence synthesis enriched with live ingested signals when available.
           </p>
         </div>
 
         <span className="text-[11px] font-mono px-3 py-1 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/50">
-          Core Differentiator
+          {hypothesis.evidenceTier ?? "Heuristic Synthesis (DEMO)"}
         </span>
       </div>
 
@@ -85,7 +90,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
           </button>
         </div>
 
-        {/* Domain Selectors */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
@@ -122,7 +126,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
           </div>
         </div>
 
-        {/* Strategic Parameters */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs">
           <div>
             <label className="block text-slate-400 font-medium mb-1">Time Horizon</label>
@@ -141,7 +144,7 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             <label className="block text-slate-400 font-medium mb-1">Available Capital</label>
             <select
               value={capital}
-              onChange={(e) => setCapital(e.target.value as any)}
+              onChange={(e) => setCapital(e.target.value as UserProfile["capitalRange"])}
               className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="Bootstrap (<$1k)">Bootstrap (&lt;$1k)</option>
@@ -155,7 +158,7 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             <label className="block text-slate-400 font-medium mb-1">Risk Tolerance</label>
             <select
               value={riskTolerance}
-              onChange={(e) => setRiskTolerance(e.target.value as any)}
+              onChange={(e) => setRiskTolerance(e.target.value as UserProfile["riskTolerance"])}
               className="w-full bg-[#080c13] border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="Conservative">Conservative</option>
@@ -185,7 +188,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
 
       {/* Structured Intersection Result Dossier */}
       <div className="rounded-xl bg-[#0c1017] border border-slate-800 p-6 space-y-6 shadow-xl">
-        {/* Convergence Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <span className="px-3 py-1 rounded-md text-xs font-bold bg-cyan-950 text-cyan-400 border border-cyan-800">
@@ -199,7 +201,7 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
 
           <div className="flex items-center gap-3">
             <span className="text-xs text-slate-400 font-mono">
-              Synthesis Confidence: <strong className="text-cyan-400">{hypothesis.confidenceScore}%</strong>
+              {hypothesis.evidenceTier ?? "Heuristic Synthesis (DEMO)"}
             </span>
             <span className="text-xs px-2.5 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
               {hypothesis.recommendedCategory}
@@ -207,9 +209,7 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
           </div>
         </div>
 
-        {/* 8 Core Analytical Sections from Section 4.D */}
         <div className="space-y-6 text-sm">
-          {/* Shifts in A & B */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="p-4 rounded-lg bg-[#0e141f] border border-cyan-900/30 space-y-1.5">
               <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">
@@ -226,7 +226,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             </div>
           </div>
 
-          {/* Interaction Reason */}
           <div className="p-4 rounded-lg bg-[#080c13] border border-slate-800 space-y-1.5">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
               <Lightbulb className="w-4 h-4 text-amber-400" /> 3. Why might the two developments interact?
@@ -234,7 +233,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">{hypothesis.interactionReason}</p>
           </div>
 
-          {/* Unmet Need */}
           <div className="p-4 rounded-lg bg-[#0d1624] border border-cyan-800/40 space-y-1.5">
             <span className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-cyan-400" /> 4. Emerging Unmet Need & Opportunity
@@ -242,7 +240,6 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             <p className="text-sm font-semibold text-white leading-relaxed">{hypothesis.emergingUnmetNeed}</p>
           </div>
 
-          {/* Who Benefits */}
           <div className="space-y-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">
               5. Who could capture value?
@@ -256,11 +253,10 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             </div>
           </div>
 
-          {/* Evidence vs Assumptions */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="p-4 rounded-lg bg-[#0e141f] border border-slate-800 space-y-2">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" /> 6. Supporting Precedent Evidence
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" /> 6. Supporting Evidence
               </span>
               <ul className="space-y-1.5 text-xs text-slate-300">
                 {hypothesis.supportingEvidence.map((ev, i) => (
@@ -281,12 +277,11 @@ export function IntersectionLabView({ profile, onExploreOpportunity }: Intersect
             </div>
           </div>
 
-          {/* 8. Cheap Test Experiment */}
           <div className="p-5 rounded-xl bg-gradient-to-r from-amber-950/20 via-[#0e141f] to-cyan-950/20 border border-amber-500/30 space-y-2">
             <div className="flex items-center gap-2">
               <TestTube className="w-5 h-5 text-amber-400" />
               <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                8. 7-Day Cheap Validation Experiment (Cost: &lt;$100)
+                8. 7-Day Cheap Validation Experiment
               </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-200 leading-relaxed font-medium">

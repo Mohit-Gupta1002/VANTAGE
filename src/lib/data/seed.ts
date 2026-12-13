@@ -1,26 +1,15 @@
-import {
+import type {
   IntelligenceSignal,
   Opportunity,
   HistoricalEvent,
   IntersectionHypothesis,
   FutureScenario,
-  DomainType,
-} from "@/types";
+} from "../../types/index";
 import { calculateOpportunityScore, calculatePersonalFit } from "../scoring";
 import { DEFAULT_USER_PROFILE } from "./profile";
+import { DOMAINS_LIST } from "./domains";
 
-export const DOMAINS_LIST: DomainType[] = [
-  "Artificial Intelligence",
-  "Startups & VC",
-  "Finance & Economics",
-  "Education & Fellowships",
-  "Government Policy",
-  "Climate & Energy",
-  "Healthcare & Biotech",
-  "Real Estate & Infrastructure",
-  "Legaltech & Operations",
-  "Competitions & Grants",
-];
+export { DOMAINS_LIST };
 
 export const RAW_SIGNALS: IntelligenceSignal[] = [
   {

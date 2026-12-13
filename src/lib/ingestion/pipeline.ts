@@ -6,6 +6,7 @@ import type {
   SourceHealthRecord,
 } from "../../types/index";
 import { getVantageCache } from "../cache/redisCache";
+import { syncKnowledgeGraphFromStore } from "../graph/traversal";
 import { logEvent } from "../logging/logger";
 import { CachedEmbeddingService, ensureChunksIndexed } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
@@ -229,6 +230,10 @@ export async function runIngestionPipeline(
       embeddingService
     );
     newlyIndexedChunks = indexOutcome.newlyIndexedCount;
+    await syncKnowledgeGraphFromStore(store, {
+      opportunities: allOpps,
+      signals: allSignals,
+    });
   } catch (err) {
     logEvent("warn", "post_ingestion_chunk_indexing_failed", {
       runId,

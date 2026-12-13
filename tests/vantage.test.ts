@@ -58,6 +58,11 @@ import {
 import type { PgPoolLike } from "../src/lib/storage/postgresStore";
 import { VantageCacheService, type RedisClientLike } from "../src/lib/cache/redisCache";
 import { AgentMemoryStore } from "../src/lib/memory/agentMemoryStore";
+import {
+  extractKnowledgeGraphFromRecords,
+  normalizeEntityKey,
+} from "../src/lib/graph/extractor";
+import { linkQueryEntities, traverseBoundedPaths } from "../src/lib/graph/traversal";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -1496,5 +1501,77 @@ test("Phase 4 Redis Cache & AgentMemoryStore: fallback, atomic counters, invalid
 
   // Owner deletion succeeds
   assert.equal(await mem.deleteMemory(confirmed!.id, "user-alice", "ws-1"), true);
+  await sqlite.close();
+});
+
+test("Phase 4 Knowledge Graph: entity alias normalization, duplicate resolution, provenance & bounded multi-hop traversal", async () => {
+  assert.equal(normalizeEntityKey("Bangalore", "geography"), "geography:bengaluru");
+  assert.equal(normalizeEntityKey("DPDP Act", "regulation"), "regulation:india dpdp act");
+  assert.equal(
+    normalizeEntityKey("Digital Personal Data Protection Act", "regulation"),
+    "regulation:india dpdp act"
+  );
+
+  const opp = normalizeOpportunity(
+    {
+      sourceId: "grants_gov",
+      sourceName: "IndiaAI Portal",
+      externalId: "kg-opp-1",
+      title: "Bengaluru Enterprise Document Intelligence & Procurement Automation Grant",
+      description:
+        "IndiaAI Mission challenge for enterprise document intelligence, automated procurement workflows, and DPDP compliance.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence", "Legaltech & Operations"],
+      tags: ["Procurement Automation", "Document Intelligence", "DPDP"],
+      organization: "MeitY",
+      originalSourceUrl: "https://indiaai.gov.in/grants/doc-procure",
+      publishedAt: "2026-12-01",
+      deadline: "2027-04-15",
+      geography: "Bangalore",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Indian startups building document compliance tools"],
+      evidenceExcerpts: [
+        "IndiaAI Mission and MeitY fund startup procurement automation compliant with India DPDP Act.",
+      ],
+      qualityTier: "primary_official",
+      authorityNote: "Official notification",
+    },
+    NOW
+  )!;
+
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+  await sqlite.upsertOpportunities([opp]);
+  const extracted = extractKnowledgeGraphFromRecords([opp], [], []);
+  await sqlite.upsertKgEntities(extracted.entities);
+  await sqlite.upsertKgEdges(extracted.edges);
+
+  const entities = await sqlite.listKgEntities({ limit: 100 });
+  const edges = await sqlite.listKgEdges({ limit: 200 });
+
+  // Aliased 'Bangalore' must normalize onto single 'geography:bengaluru' entity cleanly
+  const blrNodes = entities.filter((e) => e.normalizedKey === "geography:bengaluru");
+  assert.equal(blrNodes.length, 1);
+
+  // Every extracted edge must have source evidence & zero self-loops
+  assert.ok(edges.length >= 4);
+  for (const e of edges) {
+    assert.notEqual(e.sourceEntityId, e.targetEntityId);
+    assert.equal(e.verificationStatus, "verified_evidence");
+    assert.ok(e.evidenceExcerpt.length > 0);
+  }
+
+  // Link query and traverse bounded multi-hop paths without cycles
+  const linked = linkQueryEntities("IndiaAI DPDP regulation document intelligence startups", entities, 5);
+  assert.ok(linked.length >= 1);
+  const paths = traverseBoundedPaths({
+    seedEntityIds: linked.map((l) => l.id),
+    entities,
+    edges,
+    maxHops: 2,
+    maxPaths: 8,
+  });
+  assert.ok(paths.length >= 1);
+  assert.ok(paths.every((p) => p.length >= 1 && p.length <= 2));
+
   await sqlite.close();
 });

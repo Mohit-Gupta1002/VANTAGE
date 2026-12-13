@@ -219,6 +219,9 @@ export async function executeResearchQuery(
   const bestChunkByDocId = new Map<string, DocumentChunk>();
 
   let embeddingProvider: ResearchExecutionTrace["embeddingProvider"] = "none";
+  let embeddingSpace: ResearchExecutionTrace["embeddingSpace"] = undefined;
+  let embeddingDimension: number | undefined = undefined;
+  let vectorBackend: ResearchExecutionTrace["vectorBackend"] = "none";
   let cacheHits = 0;
   let cacheMisses = 0;
   let embeddingTokens = 0;
@@ -256,6 +259,10 @@ export async function executeResearchQuery(
     });
     const indexed = await ensureChunksIndexed(filteredOpps, filteredSigs, store, embeddingService);
     embeddingProvider = indexed.providerKind;
+    const activeSpace = embeddingService.getActiveSpace();
+    embeddingSpace = activeSpace.spaceId;
+    embeddingDimension = indexed.dimension;
+    vectorBackend = store.backend === "postgres" ? "pgvector" : "sqlite_memory";
     cacheHits += indexed.cacheHits;
     cacheMisses += indexed.cacheMisses;
     embeddingTokens += indexed.embeddingTokens;
@@ -272,22 +279,59 @@ export async function executeResearchQuery(
       if (qEmb.fallbackDisclosure) disclosures.add(qEmb.fallbackDisclosure);
 
       const queryVector = qEmb.vectors[0] ?? [];
-      const rawVecOpps = searchVectorChunks(
-        queryVector,
-        indexed.chunks,
-        filter,
-        "opportunity",
-        candidatePoolSize,
-        minVectorSimilarity
-      );
-      const rawVecSigs = searchVectorChunks(
-        queryVector,
-        indexed.chunks,
-        filter,
-        "signal",
-        candidatePoolSize,
-        minVectorSimilarity
-      );
+      const usePgVectorSql =
+        store.backend === "postgres" &&
+        !params.opportunitiesOverride &&
+        !params.signalsOverride &&
+        hasLiveCorpus;
+
+      const rawVecOpps = usePgVectorSql
+        ? (
+            await store.searchChunksByVector(queryVector, {
+              embeddingModel: qEmb.modelId,
+              embeddingDimension: queryVector.length,
+              docKind: "opportunity",
+              includeExpired: filter.includeExpired,
+              domain: filter.domain,
+              category: filter.category,
+              geography: filter.geography,
+              limit: candidatePoolSize,
+              minSimilarity: minVectorSimilarity,
+            })
+          ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
+        : searchVectorChunks(
+            queryVector,
+            indexed.chunks,
+            filter,
+            "opportunity",
+            candidatePoolSize,
+            minVectorSimilarity,
+            qEmb.modelId
+          );
+
+      const rawVecSigs = usePgVectorSql
+        ? (
+            await store.searchChunksByVector(queryVector, {
+              embeddingModel: qEmb.modelId,
+              embeddingDimension: queryVector.length,
+              docKind: "signal",
+              includeExpired: filter.includeExpired,
+              domain: filter.domain,
+              category: filter.category,
+              geography: filter.geography,
+              limit: candidatePoolSize,
+              minSimilarity: minVectorSimilarity,
+            })
+          ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
+        : searchVectorChunks(
+            queryVector,
+            indexed.chunks,
+            filter,
+            "signal",
+            candidatePoolSize,
+            minVectorSimilarity,
+            qEmb.modelId
+          );
 
       for (const hit of rawVecOpps) {
         const opp = oppById.get(hit.chunk.docId);
@@ -309,7 +353,7 @@ export async function executeResearchQuery(
       stage: "vector_semantic",
       durationMs: Number((performance.now() - tVecStart).toFixed(2)),
       candidateCount: vectorOppHits.length + vectorSigHits.length,
-      notes: `Searched ${indexed.chunks.length} chunks (${embeddingProvider}); cache=${cacheHits} hits/${cacheMisses} misses.`,
+      notes: `Searched ${indexed.chunks.length} chunks (${embeddingProvider}, ${vectorBackend}, dim=${embeddingDimension}); cache=${cacheHits} hits/${cacheMisses} misses.`,
     });
   }
 
@@ -629,6 +673,9 @@ export async function executeResearchQuery(
   const executionTrace: ResearchExecutionTrace = {
     retrievalMode: requestedMode,
     embeddingProvider,
+    embeddingSpace,
+    embeddingDimension,
+    vectorBackend,
     synthesisMode: synthResult.synthesisMode,
     fallbackDisclosure:
       disclosures.size > 0 ? Array.from(disclosures).join(" ") : undefined,

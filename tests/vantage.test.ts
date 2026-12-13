@@ -48,6 +48,14 @@ import { NextRequest } from "next/server";
 import { POST as agentsResearchPost } from "../src/app/api/agents/research/route";
 import { POST as internalMcpPost } from "../src/app/api/internal/mcp/route";
 import { POST as researchPost } from "../src/app/api/research/route";
+import {
+  PostgresIntelligenceStore,
+  migrateSqliteToPostgres,
+  formatPgVectorLiteral,
+  resolveEmbeddingSpace,
+  assertCompatibleEmbeddingSpace,
+} from "../src/lib/storage";
+import type { PgPoolLike } from "../src/lib/storage/postgresStore";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -1097,4 +1105,245 @@ test("Phase 3 Server-Side Security Enforcement: auth boundaries, arg-spoof block
     else process.env.GEMINI_API_KEY = origKey;
     resetAiBudgetForTests();
   }
+});
+
+test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, space isolation & non-destructive SQLite migration", async () => {
+  // 1. Embedding space separation checks (256-d local hash vs 768-d neural)
+  assert.throws(
+    () => formatPgVectorLiteral([0.1, 0.2], 256),
+    /dimension mismatch/i
+  );
+  const hashSpace = resolveEmbeddingSpace("vantage-local-semantic-hash-v1");
+  const neuralSpace = resolveEmbeddingSpace("text-embedding-004");
+  assert.equal(hashSpace.dimension, 256);
+  assert.equal(neuralSpace.dimension, 768);
+  assert.notEqual(hashSpace.columnName, neuralSpace.columnName);
+  assert.equal(
+    assertCompatibleEmbeddingSpace("vantage-local-semantic-hash-v1", new Array(256).fill(0.1), {
+      embeddingModel: "text-embedding-004",
+      embeddingDimension: 768,
+      embedding: new Array(768).fill(0.1),
+    }),
+    false
+  );
+
+  // 2. Verify SQLite-based store with new Phase 4 space-safe vector search & non-destructive migration -> PostgresIntelligenceStore
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+  const opp = normalizeOpportunity(
+    {
+      sourceId: "grants_gov",
+      sourceName: "Grants.gov",
+      externalId: "pg-1",
+      title: "AI Document Intelligence & Compliance Program",
+      description: "Enterprise procurement automation and regulatory audit funding.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence", "Legaltech & Operations"],
+      tags: ["Procurement", "Compliance", "India"],
+      organization: "OpenTech Foundation",
+      originalSourceUrl: "https://grants.gov/view/pg-1",
+      publishedAt: "2026-12-01",
+      deadline: "2027-06-01",
+      geography: "India / Remote",
+      remoteAvailability: "remote",
+      eligibilityCriteria: ["Open to startups"],
+      evidenceExcerpts: ["Supports enterprise procurement automation under AI regulation."],
+      qualityTier: "primary_official",
+      authorityNote: "Test",
+    },
+    NOW
+  )!;
+  await sqlite.upsertOpportunities([opp]);
+  const existingProfile = { ...DEFAULT_USER_PROFILE, name: "Existing PG Operator" };
+  await sqlite.saveUserProfile({ ...DEFAULT_USER_PROFILE, name: "SQLite Profile" });
+  await sqlite.upsertSavedOpportunity({
+    id: "save-pg-1",
+    opportunityId: opp.id,
+    status: "validating",
+    notes: "Keep safe",
+    nextAction: "Verify docs",
+    targetDate: "",
+    progress: 25,
+    experiments: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+
+  const chunks = chunkOpportunity(opp);
+  for (const ch of chunks) {
+    ch.embeddingModel = "vantage-local-semantic-hash-v1";
+    ch.embeddingSpace = "local_semantic_hash_256";
+    ch.embeddingDimension = 256;
+    ch.embedding = new Array(256).fill(0.0625);
+  }
+  await sqlite.upsertChunks(chunks);
+
+  // 1. Dimension mismatch against declared model space throws; valid 768-d query returns 0 hits over 256-d chunks (never mixes spaces)
+  await assert.rejects(
+    () =>
+      sqlite.searchChunksByVector(new Array(768).fill(0.03), {
+        embeddingModel: "vantage-local-semantic-hash-v1",
+        embeddingDimension: 256,
+      }),
+    /dimension mismatch/i
+  );
+  const crossSpaceHits = await sqlite.searchChunksByVector(new Array(768).fill(0.03), {
+    embeddingModel: "text-embedding-004",
+    embeddingDimension: 768,
+  });
+  assert.equal(crossSpaceHits.length, 0);
+
+  const sqliteHits = await sqlite.searchChunksByVector(new Array(256).fill(0.0625), {
+    embeddingModel: "vantage-local-semantic-hash-v1",
+    embeddingDimension: 256,
+    limit: 5,
+  });
+  assert.ok(sqliteHits.length >= 1);
+
+  // 3. Verify PostgresIntelligenceStore migrations, transactions, pgvector <=> SQL, and migration utility
+  const recordedQueries: Array<{ sql: string; params: unknown[] }> = [];
+  const state = {
+    migrations: [] as number[],
+    opps: new Map<string, string>(),
+    sigs: new Map<string, string>(),
+    chunks: new Map<string, { payload: string; model: string; space: string; dim: number }>(),
+    saved: new Map<string, string>([
+      [
+        "existing-saved-pg",
+        JSON.stringify({
+          id: "existing-saved-pg",
+          opportunityId: opp.id,
+          status: "building",
+          notes: "Pre-existing PG notes",
+          nextAction: "Existing step",
+          targetDate: "",
+          progress: 80,
+          experiments: [],
+          createdAt: NOW,
+          updatedAt: NOW,
+        }),
+      ],
+    ]),
+    profiles: new Map<string, string>([[existingProfile.id, JSON.stringify(existingProfile)]]),
+  };
+
+  const runMockQuery = async <R extends Record<string, unknown>>(
+    sql: string,
+    params: unknown[] = []
+  ): Promise<{ rows: R[]; rowCount: number }> => {
+    recordedQueries.push({ sql, params });
+    const norm = sql.trim().replace(/\s+/g, " ");
+    if (norm.startsWith("SELECT version FROM schema_migrations")) {
+      return { rows: state.migrations.map((v) => ({ version: v })) as unknown as R[], rowCount: state.migrations.length };
+    }
+    if (norm.startsWith("INSERT INTO schema_migrations")) {
+      state.migrations.push(Number(params[0]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT id, content_fingerprint FROM opportunities")) {
+      return { rows: [] as R[], rowCount: 0 };
+    }
+    if (norm.startsWith("INSERT INTO opportunities")) {
+      state.opps.set(String(params[0]), String(params[18]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM opportunities")) {
+      return {
+        rows: Array.from(state.opps.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.opps.size,
+      };
+    }
+    if (norm.startsWith("SELECT payload_json FROM signals")) {
+      return {
+        rows: Array.from(state.sigs.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.sigs.size,
+      };
+    }
+    if (norm.startsWith("SELECT payload_json FROM saved_opportunities")) {
+      return {
+        rows: Array.from(state.saved.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.saved.size,
+      };
+    }
+    if (norm.startsWith("SELECT payload_json FROM user_profiles")) {
+      const vals = Array.from(state.profiles.values());
+      return { rows: vals.slice(0, 1).map((p) => ({ payload_json: p })) as unknown as R[], rowCount: Math.min(1, vals.length) };
+    }
+    if (norm.startsWith("INSERT INTO document_chunks")) {
+      state.chunks.set(String(params[0]), {
+        payload: String(params[16]),
+        model: String(params[10]),
+        space: String(params[11]),
+        dim: Number(params[12]),
+      });
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM document_chunks")) {
+      return {
+        rows: Array.from(state.chunks.values()).map((c) => ({ payload_json: c.payload })) as unknown as R[],
+        rowCount: state.chunks.size,
+      };
+    }
+    if (norm.includes("embedding_hash_256 <=>") || norm.includes("embedding_neural_768 <=>")) {
+      return {
+        rows: Array.from(state.chunks.values())
+          .filter((c) => c.model === params[1] && c.space === params[2] && c.dim === params[3])
+          .map((c) => ({ payload_json: c.payload, similarity: 0.912 })) as unknown as R[],
+        rowCount: 1,
+      };
+    }
+    return { rows: [] as R[], rowCount: 0 };
+  };
+
+  const mockPool: PgPoolLike = {
+    query: (text, params) => runMockQuery(text, params),
+    connect: async () => ({ query: (text, params) => runMockQuery(text, params), release: () => {} }),
+    end: async () => {},
+  };
+
+  const pgStore = new PostgresIntelligenceStore(mockPool, "pg-mock-test");
+  const migReport = await migrateSqliteToPostgres(sqlite, pgStore);
+
+  assert.equal(migReport.integrityVerified, true);
+  assert.equal(migReport.preservedExistingUserData, true);
+  assert.deepEqual(await pgStore.getAppliedMigrationVersions(), [1, 2, 3, 4]);
+  // Verify existing PG profile & tracker entry were NOT overwritten
+  assert.equal((await pgStore.getUserProfile())?.name, "Existing PG Operator");
+  assert.equal((await pgStore.getSavedOpportunities())[0]?.notes, "Pre-existing PG notes");
+
+  // Verify pgvector SQL query uses cosine distance `<=>` scoped strictly to embedding_hash_256 & 256 dims
+  const pgHits = await pgStore.searchChunksByVector(new Array(256).fill(0.0625), {
+    embeddingModel: "vantage-local-semantic-hash-v1",
+    embeddingDimension: 256,
+    limit: 5,
+  });
+  assert.equal(pgHits.length, 1);
+  assert.ok(
+    recordedQueries.some(
+      (q) =>
+        q.sql.includes("embedding_hash_256 <=>") &&
+        q.sql.includes("embedding_dimension = $4") &&
+        q.params[3] === 256
+    )
+  );
+
+  // If live CI Postgres (`DATABASE_URL`) is available, execute a real end-to-end PostgreSQL + pgvector check
+  const livePgUrl = process.env.DATABASE_URL?.trim();
+  if (livePgUrl && !livePgUrl.includes("user:password@localhost")) {
+    const livePg = new PostgresIntelligenceStore(livePgUrl);
+    try {
+      const liveMig = await migrateSqliteToPostgres(sqlite, livePg);
+      assert.equal(liveMig.integrityVerified, true);
+      const livePgHits = await livePg.searchChunksByVector(new Array(256).fill(0.0625), {
+        embeddingModel: "vantage-local-semantic-hash-v1",
+        embeddingDimension: 256,
+        limit: 5,
+      });
+      assert.ok(livePgHits.length >= 1);
+    } finally {
+      await livePg.close();
+    }
+  }
+
+  await pgStore.close();
+  await sqlite.close();
 });

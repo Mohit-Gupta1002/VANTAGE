@@ -2,21 +2,33 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AgentMemoryEntry,
+  AgentSessionRecord,
   DataFreshness,
   DocumentChunk,
   IngestionRunSummary,
   IntelligenceSignal,
+  KgEdge,
+  KgEntity,
+  KgEntityType,
+  KgRelationType,
+  MemoryTier,
   Opportunity,
+  ResearchHistoryEntry,
   SourceHealthRecord,
   StorageStats,
+  UserFeedbackRecord,
   UserOpportunityRecord,
   UserProfile,
 } from "../../types/index";
+import { searchInMemoryChunksSpaceSafe } from "./pgvector";
 import type {
   IntelligenceStore,
   OpportunityQueryOptions,
   UpsertOpportunityOutcome,
   UpsertSignalOutcome,
+  VectorSearchHitRecord,
+  VectorSearchOptions,
 } from "./types";
 
 const DEFAULT_STALE_HOURS = 24;
@@ -163,6 +175,70 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
         vector_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS research_history (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqlite_hist_user ON research_history(user_id, workspace_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS agent_sessions (
+        session_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqlite_sess_user ON agent_sessions(user_id, workspace_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS user_feedback (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_memory (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        memory_key TEXT NOT NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(user_id, workspace_id, tier, memory_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqlite_mem_user ON agent_memory(user_id, workspace_id, tier);
+
+      CREATE TABLE IF NOT EXISTS kg_entities (
+        id TEXT PRIMARY KEY,
+        normalized_key TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqlite_kg_ent_type ON kg_entities(entity_type, normalized_key);
+
+      CREATE TABLE IF NOT EXISTS kg_edges (
+        id TEXT PRIMARY KEY,
+        source_entity_id TEXT NOT NULL,
+        target_entity_id TEXT NOT NULL,
+        relation_type TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 1.0,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqlite_kg_edge_src ON kg_edges(source_entity_id);
+      CREATE INDEX IF NOT EXISTS idx_sqlite_kg_edge_tgt ON kg_edges(target_entity_id);
     `);
   }
 
@@ -579,9 +655,9 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
   }
 
   public async getChunks(
-    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean } = {}
+    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean; embeddingModel?: string } = {}
   ): Promise<DocumentChunk[]> {
-    const { docKind, includeExpired = true } = options;
+    const { docKind, includeExpired = true, embeddingModel } = options;
     let sql = "SELECT payload_json FROM document_chunks";
     const params: Array<string | number> = [];
     const clauses: string[] = [];
@@ -592,6 +668,10 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
     }
     if (!includeExpired) {
       clauses.push("is_expired = 0");
+    }
+    if (embeddingModel) {
+      clauses.push("embedding_model = ?");
+      params.push(embeddingModel);
     }
     if (clauses.length > 0) {
       sql += ` WHERE ${clauses.join(" AND ")}`;
@@ -660,6 +740,325 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
          VALUES (?, ?, ?, ?, ?)`
       )
       .run(cacheKey, modelId, contentHash, JSON.stringify(vector), new Date().toISOString());
+  }
+
+  public async searchChunksByVector(
+    queryVector: number[],
+    options: VectorSearchOptions
+  ): Promise<VectorSearchHitRecord[]> {
+    if (queryVector.length !== options.embeddingDimension) {
+      throw new Error(
+        `Embedding space dimension mismatch: query vector has ${queryVector.length}, expected ${options.embeddingDimension}.`
+      );
+    }
+    const chunks = await this.getChunks({
+      docKind: options.docKind,
+      includeExpired: options.includeExpired ?? false,
+      embeddingModel: options.embeddingModel,
+    });
+    return searchInMemoryChunksSpaceSafe(queryVector, options.embeddingModel, chunks, options);
+  }
+
+  public async recordResearchHistory(entry: ResearchHistoryEntry): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO research_history (id, user_id, workspace_id, created_at, payload_json)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(entry.id, entry.userId, entry.workspaceId, entry.createdAt, JSON.stringify(entry));
+  }
+
+  public async getResearchHistory(
+    options: { userId?: string; workspaceId?: string; limit?: number } = {}
+  ): Promise<ResearchHistoryEntry[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.userId) {
+      clauses.push("user_id = ?");
+      params.push(options.userId);
+    }
+    if (options.workspaceId) {
+      clauses.push("workspace_id = ?");
+      params.push(options.workspaceId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(options.limit ?? 25);
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM research_history ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as ResearchHistoryEntry);
+  }
+
+  public async upsertAgentSession(session: AgentSessionRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO agent_sessions (session_id, user_id, workspace_id, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        session.sessionId,
+        session.userId,
+        session.workspaceId,
+        session.updatedAt,
+        JSON.stringify(session)
+      );
+  }
+
+  public async getAgentSession(
+    sessionId: string,
+    userId?: string,
+    workspaceId?: string
+  ): Promise<AgentSessionRecord | null> {
+    const clauses = ["session_id = ?"];
+    const params: string[] = [sessionId];
+    if (userId) {
+      clauses.push("user_id = ?");
+      params.push(userId);
+    }
+    if (workspaceId) {
+      clauses.push("workspace_id = ?");
+      params.push(workspaceId);
+    }
+    const row = this.db
+      .prepare(`SELECT payload_json FROM agent_sessions WHERE ${clauses.join(" AND ")} LIMIT 1`)
+      .get(...params);
+    return row ? (JSON.parse(String(row.payload_json)) as AgentSessionRecord) : null;
+  }
+
+  public async listAgentSessions(
+    options: { userId?: string; workspaceId?: string; limit?: number } = {}
+  ): Promise<AgentSessionRecord[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.userId) {
+      clauses.push("user_id = ?");
+      params.push(options.userId);
+    }
+    if (options.workspaceId) {
+      clauses.push("workspace_id = ?");
+      params.push(options.workspaceId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(options.limit ?? 20);
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM agent_sessions ${whereSql} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as AgentSessionRecord);
+  }
+
+  public async recordUserFeedback(feedback: UserFeedbackRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO user_feedback (id, user_id, target_id, created_at, payload_json)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(feedback.id, feedback.userId, feedback.targetId, feedback.createdAt, JSON.stringify(feedback));
+  }
+
+  public async getUserFeedback(
+    options: { userId?: string; targetId?: string; limit?: number } = {}
+  ): Promise<UserFeedbackRecord[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.userId) {
+      clauses.push("user_id = ?");
+      params.push(options.userId);
+    }
+    if (options.targetId) {
+      clauses.push("target_id = ?");
+      params.push(options.targetId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(options.limit ?? 50);
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM user_feedback ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as UserFeedbackRecord);
+  }
+
+  public async listMemoryEntries(options: {
+    userId: string;
+    workspaceId?: string;
+    tier?: MemoryTier;
+    onlyConfirmed?: boolean;
+    limit?: number;
+  }): Promise<AgentMemoryEntry[]> {
+    const nowIso = new Date().toISOString();
+    const clauses = ["user_id = ?", "(expires_at IS NULL OR expires_at > ?)"];
+    const params: Array<string | number> = [options.userId, nowIso];
+    if (options.workspaceId) {
+      clauses.push("workspace_id = ?");
+      params.push(options.workspaceId);
+    }
+    if (options.tier) {
+      clauses.push("tier = ?");
+      params.push(options.tier);
+    }
+    if (options.onlyConfirmed) {
+      clauses.push("confirmed = 1");
+    }
+    params.push(options.limit ?? 50);
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json FROM agent_memory WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`
+      )
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as AgentMemoryEntry);
+  }
+
+  public async upsertMemoryEntry(entry: AgentMemoryEntry): Promise<AgentMemoryEntry> {
+    this.db
+      .prepare(
+        `INSERT INTO agent_memory (
+          id, user_id, workspace_id, tier, memory_key, confirmed, expires_at, updated_at, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, workspace_id, tier, memory_key) DO UPDATE SET
+          confirmed = excluded.confirmed,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json`
+      )
+      .run(
+        entry.id,
+        entry.userId,
+        entry.workspaceId,
+        entry.tier,
+        entry.memoryKey,
+        entry.confirmed ? 1 : 0,
+        entry.expiresAt ?? null,
+        entry.updatedAt,
+        JSON.stringify(entry)
+      );
+    return entry;
+  }
+
+  public async deleteMemoryEntry(
+    id: string,
+    userId: string,
+    workspaceId?: string
+  ): Promise<boolean> {
+    const res = workspaceId
+      ? this.db
+          .prepare("DELETE FROM agent_memory WHERE id = ? AND user_id = ? AND workspace_id = ?")
+          .run(id, userId, workspaceId)
+      : this.db.prepare("DELETE FROM agent_memory WHERE id = ? AND user_id = ?").run(id, userId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  public async listKgEntities(
+    options: { entityType?: KgEntityType; query?: string; limit?: number } = {}
+  ): Promise<KgEntity[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.entityType) {
+      clauses.push("entity_type = ?");
+      params.push(options.entityType);
+    }
+    if (options.query?.trim()) {
+      const q = `%${options.query.trim().toLowerCase()}%`;
+      clauses.push("(LOWER(name) LIKE ? OR LOWER(normalized_key) LIKE ?)");
+      params.push(q, q);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(options.limit ?? 200);
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM kg_entities ${whereSql} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as KgEntity);
+  }
+
+  public async upsertKgEntities(entities: KgEntity[]): Promise<number> {
+    if (entities.length === 0) return 0;
+    const stmt = this.db.prepare(`
+      INSERT INTO kg_entities (id, normalized_key, name, entity_type, verification_status, updated_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(normalized_key) DO UPDATE SET
+        name = excluded.name,
+        verification_status = CASE
+          WHEN kg_entities.verification_status = 'verified_evidence' THEN 'verified_evidence'
+          ELSE excluded.verification_status
+        END,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json
+    `);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const e of entities) {
+        stmt.run(
+          e.id,
+          e.normalizedKey,
+          e.name,
+          e.entityType,
+          e.verificationStatus,
+          e.updatedAt,
+          JSON.stringify(e)
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return entities.length;
+  }
+
+  public async listKgEdges(
+    options: { entityId?: string; relationType?: KgRelationType; limit?: number } = {}
+  ): Promise<KgEdge[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.entityId) {
+      clauses.push("(source_entity_id = ? OR target_entity_id = ?)");
+      params.push(options.entityId, options.entityId);
+    }
+    if (options.relationType) {
+      clauses.push("relation_type = ?");
+      params.push(options.relationType);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(options.limit ?? 400);
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM kg_edges ${whereSql} ORDER BY weight DESC, updated_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as KgEdge);
+  }
+
+  public async upsertKgEdges(edges: KgEdge[]): Promise<number> {
+    if (edges.length === 0) return 0;
+    const stmt = this.db.prepare(`
+      INSERT INTO kg_edges (
+        id, source_entity_id, target_entity_id, relation_type,
+        verification_status, weight, updated_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        weight = MAX(kg_edges.weight, excluded.weight),
+        verification_status = CASE
+          WHEN kg_edges.verification_status = 'verified_evidence' THEN 'verified_evidence'
+          ELSE excluded.verification_status
+        END,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json
+    `);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const edge of edges) {
+        stmt.run(
+          edge.id,
+          edge.sourceEntityId,
+          edge.targetEntityId,
+          edge.relationType,
+          edge.verificationStatus,
+          edge.weight,
+          edge.updatedAt,
+          JSON.stringify(edge)
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return edges.length;
   }
 
   public async getStats(): Promise<StorageStats> {

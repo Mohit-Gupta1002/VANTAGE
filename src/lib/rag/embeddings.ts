@@ -3,6 +3,7 @@ import { tokenizeText } from "../research/bm25";
 import type { IntelligenceStore } from "../storage";
 import { logEvent } from "../logging/logger";
 import { checkAiExecutionBudget, recordAiSpend } from "../security/budget";
+import { resolveEmbeddingSpace } from "../storage/pgvector";
 
 export interface RagEmbeddingProvider {
   readonly providerKind: "gemini" | "local_semantic_hash";
@@ -173,6 +174,19 @@ export class CachedEmbeddingService {
           ? new GeminiEmbeddingProvider(geminiKey)
           : this.localFallback;
     }
+  }
+
+  public getActiveSpace() {
+    const resolved = resolveEmbeddingSpace(
+      this.primaryProvider.modelId,
+      this.primaryProvider.dimensions
+    );
+    return {
+      modelId: this.primaryProvider.modelId,
+      dimension: this.primaryProvider.dimensions,
+      spaceId: resolved.spaceId,
+      providerKind: this.primaryProvider.providerKind,
+    };
   }
 
   public async embedWithCache(texts: string[]): Promise<CachedEmbeddingResult> {

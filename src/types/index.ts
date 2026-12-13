@@ -299,7 +299,14 @@ export interface UserOpportunityRecord {
   updatedAt: string;
 }
 
-export type RetrievalMode = "bm25" | "semantic" | "hybrid_rrf" | "hybrid_reranked";
+export type RetrievalMode =
+  | "bm25"
+  | "semantic"
+  | "hybrid_rrf"
+  | "hybrid_reranked"
+  | "graph_rag";
+
+export type EmbeddingSpaceId = "local_semantic_hash_256" | "gemini_neural_768";
 
 export interface DocumentChunk {
   chunkId: string;
@@ -323,6 +330,8 @@ export interface DocumentChunk {
     sourceUrl: string;
   };
   embeddingModel?: string;
+  embeddingSpace?: EmbeddingSpaceId;
+  embeddingDimension?: number;
   embedding?: number[];
   updatedAt: string;
 }
@@ -367,15 +376,28 @@ export interface RetrievalTraceStage {
   notes: string;
 }
 
+export interface CacheTelemetryStats {
+  backend: "redis" | "memory_fallback";
+  hits: number;
+  misses: number;
+  invalidations: number;
+  hitRate: number;
+}
+
 export interface ResearchExecutionTrace {
   retrievalMode: RetrievalMode;
   embeddingProvider: "gemini" | "local_semantic_hash" | "none";
+  embeddingSpace?: EmbeddingSpaceId;
+  embeddingDimension?: number;
+  vectorBackend?: "pgvector" | "sqlite_memory" | "none";
   synthesisMode: "gemini_rag" | "extractive_fallback" | "abstained";
   fallbackDisclosure?: string;
   totalLatencyMs: number;
   cacheStats: {
     hits: number;
     misses: number;
+    redisCacheHit?: boolean;
+    cacheBackend?: "redis" | "memory_fallback";
   };
   costEstimate: {
     embeddingTokens: number;
@@ -384,6 +406,155 @@ export interface ResearchExecutionTrace {
     estimatedUsd: number;
   };
   stages: RetrievalTraceStage[];
+}
+
+export type KgEntityType =
+  | "organization"
+  | "opportunity"
+  | "technology"
+  | "industry"
+  | "skill"
+  | "research_topic"
+  | "university"
+  | "geography"
+  | "government_programme"
+  | "regulation"
+  | "historical_event";
+
+export type KgRelationType =
+  | "OFFERS_OPPORTUNITY"
+  | "REQUIRES_SKILL"
+  | "FOCUSES_ON"
+  | "IN_GEOGRAPHY"
+  | "IMPACTS_DOMAIN"
+  | "REGULATES"
+  | "FUNDS"
+  | "AFFILIATED_WITH"
+  | "PRECEDED_BY"
+  | "HYPOTHESIZED_CONNECTION";
+
+export type KgVerificationStatus = "verified_evidence" | "inferred_hypothesis";
+
+export interface KgEntity {
+  id: string;
+  normalizedKey: string;
+  name: string;
+  aliases: string[];
+  entityType: KgEntityType;
+  provenance: string;
+  sourceUrl?: string;
+  extractionMethod: "deterministic_extractor" | "curated_seed" | "adk_linked";
+  verificationStatus: KgVerificationStatus;
+  evidenceExcerpts: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KgEdge {
+  id: string;
+  sourceEntityId: string;
+  targetEntityId: string;
+  relationType: KgRelationType;
+  weight: number;
+  provenance: string;
+  sourceDocId?: string;
+  sourceUrl?: string;
+  evidenceExcerpt: string;
+  extractionMethod: "deterministic_extractor" | "curated_seed" | "graph_traversal_inference";
+  verificationStatus: KgVerificationStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GraphPathStep {
+  edgeId: string;
+  fromEntityId: string;
+  fromName: string;
+  fromType: KgEntityType;
+  relationType: KgRelationType;
+  toEntityId: string;
+  toName: string;
+  toType: KgEntityType;
+  verificationStatus: KgVerificationStatus;
+  evidenceExcerpt: string;
+  sourceUrl?: string;
+}
+
+export interface GraphRagHypothesis {
+  hypothesisId: string;
+  title: string;
+  reasoning: string;
+  verificationStatus: KgVerificationStatus;
+  pathSteps: GraphPathStep[];
+  supportingOpportunityIds: string[];
+  supportingSignalIds: string[];
+  evidenceUrls: string[];
+}
+
+export interface GraphRagTrace {
+  linkedEntities: Array<{ id: string; name: string; entityType: KgEntityType }>;
+  traversedHops: number;
+  verifiedEdgeCount: number;
+  inferredEdgeCount: number;
+  paths: GraphPathStep[][];
+  hypotheses: GraphRagHypothesis[];
+}
+
+export type MemoryTier = "working" | "episodic" | "semantic";
+
+export interface AgentMemoryEntry {
+  id: string;
+  userId: string;
+  workspaceId: string;
+  tier: MemoryTier;
+  memoryKey: string;
+  content: string;
+  tags: string[];
+  provenance: string;
+  consentGranted: boolean;
+  confirmed: boolean;
+  retentionDays: number;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResearchHistoryEntry {
+  id: string;
+  userId: string;
+  workspaceId: string;
+  objective: string;
+  executionMode: AgentExecutionMode;
+  retrievalMode: RetrievalMode;
+  evidenceStatus: "grounded" | "partial" | "insufficient";
+  matchedOpportunityIds: string[];
+  verifiedClaimsCount: number;
+  executionOrigin: "live_gemini_adk" | "offline_adk_tools_fallback" | "deterministic_rag";
+  latencyMs: number;
+  summary: string;
+  createdAt: string;
+}
+
+export interface AgentSessionRecord {
+  sessionId: string;
+  userId: string;
+  workspaceId: string;
+  appName: string;
+  mode: AgentExecutionMode;
+  state: Record<string, unknown>;
+  lastObjective?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserFeedbackRecord {
+  id: string;
+  userId: string;
+  targetType: "opportunity" | "claim" | "research" | "memory" | "graph_edge";
+  targetId: string;
+  action: "save" | "dismiss" | "upvote" | "downvote" | "correct";
+  rationale?: string;
+  createdAt: string;
 }
 
 export interface ResearchReport {
@@ -409,6 +580,8 @@ export interface ResearchReport {
   evidenceStatus?: "grounded" | "partial" | "insufficient";
   retrievalMode?: "live_bm25" | "mixed_live_demo" | "insufficient_evidence" | RetrievalMode;
   executionTrace?: ResearchExecutionTrace;
+  graphRagTrace?: GraphRagTrace;
+  graphHypotheses?: GraphRagHypothesis[];
   missingEvidenceNote?: string;
   crossDomainConnections: string[];
   scenarios: string[];
@@ -466,7 +639,7 @@ export interface IngestionRunSummary {
 }
 
 export interface StorageStats {
-  backend: "sqlite" | "json";
+  backend: "sqlite" | "json" | "postgres";
   location: string;
   totalOpportunities: number;
   liveOpportunities: number;

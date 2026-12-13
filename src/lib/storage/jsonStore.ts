@@ -1,21 +1,33 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
+  AgentMemoryEntry,
+  AgentSessionRecord,
   DataFreshness,
   DocumentChunk,
   IngestionRunSummary,
   IntelligenceSignal,
+  KgEdge,
+  KgEntity,
+  KgEntityType,
+  KgRelationType,
+  MemoryTier,
   Opportunity,
+  ResearchHistoryEntry,
   SourceHealthRecord,
   StorageStats,
+  UserFeedbackRecord,
   UserOpportunityRecord,
   UserProfile,
 } from "../../types/index";
+import { searchInMemoryChunksSpaceSafe } from "./pgvector";
 import type {
   IntelligenceStore,
   OpportunityQueryOptions,
   UpsertOpportunityOutcome,
   UpsertSignalOutcome,
+  VectorSearchHitRecord,
+  VectorSearchOptions,
 } from "./types";
 
 interface JsonDatabaseShape {
@@ -27,6 +39,12 @@ interface JsonDatabaseShape {
   userProfile: UserProfile | null;
   chunks?: DocumentChunk[];
   embeddingCache?: Record<string, number[]>;
+  researchHistory?: ResearchHistoryEntry[];
+  agentSessions?: AgentSessionRecord[];
+  userFeedback?: UserFeedbackRecord[];
+  agentMemory?: AgentMemoryEntry[];
+  kgEntities?: KgEntity[];
+  kgEdges?: KgEdge[];
 }
 
 const EMPTY_DB: JsonDatabaseShape = {
@@ -256,13 +274,14 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
   }
 
   public async getChunks(
-    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean } = {}
+    options: { docKind?: "opportunity" | "signal"; includeExpired?: boolean; embeddingModel?: string } = {}
   ): Promise<DocumentChunk[]> {
-    const { docKind, includeExpired = true } = options;
+    const { docKind, includeExpired = true, embeddingModel } = options;
     const db = await this.readDb();
     return (db.chunks ?? []).filter((c) => {
       if (docKind && c.docKind !== docKind) return false;
       if (!includeExpired && c.metadata.isExpired) return false;
+      if (embeddingModel && c.embeddingModel !== embeddingModel) return false;
       return true;
     });
   }
@@ -292,6 +311,194 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
     await this.withWriteLock((db) => {
       if (!db.embeddingCache) db.embeddingCache = {};
       db.embeddingCache[`${modelId}::${contentHash}`] = vector;
+    });
+  }
+
+  public async searchChunksByVector(
+    queryVector: number[],
+    options: VectorSearchOptions
+  ): Promise<VectorSearchHitRecord[]> {
+    if (queryVector.length !== options.embeddingDimension) {
+      throw new Error(
+        `Embedding dimension mismatch: query has ${queryVector.length}, expected ${options.embeddingDimension}.`
+      );
+    }
+    const chunks = await this.getChunks({
+      docKind: options.docKind,
+      includeExpired: options.includeExpired ?? false,
+      embeddingModel: options.embeddingModel,
+    });
+    return searchInMemoryChunksSpaceSafe(queryVector, options.embeddingModel, chunks, options);
+  }
+
+  public async recordResearchHistory(entry: ResearchHistoryEntry): Promise<void> {
+    await this.withWriteLock((db) => {
+      const list = db.researchHistory ?? [];
+      const idx = list.findIndex((h) => h.id === entry.id);
+      if (idx >= 0) list[idx] = entry;
+      else list.unshift(entry);
+      db.researchHistory = list.slice(0, 200);
+    });
+  }
+
+  public async getResearchHistory(
+    options: { userId?: string; workspaceId?: string; limit?: number } = {}
+  ): Promise<ResearchHistoryEntry[]> {
+    const db = await this.readDb();
+    return (db.researchHistory ?? [])
+      .filter((h) => (!options.userId || h.userId === options.userId) && (!options.workspaceId || h.workspaceId === options.workspaceId))
+      .slice(0, options.limit ?? 25);
+  }
+
+  public async upsertAgentSession(session: AgentSessionRecord): Promise<void> {
+    await this.withWriteLock((db) => {
+      const list = db.agentSessions ?? [];
+      const idx = list.findIndex((s) => s.sessionId === session.sessionId);
+      if (idx >= 0) list[idx] = session;
+      else list.unshift(session);
+      db.agentSessions = list.slice(0, 200);
+    });
+  }
+
+  public async getAgentSession(
+    sessionId: string,
+    userId?: string,
+    workspaceId?: string
+  ): Promise<AgentSessionRecord | null> {
+    const db = await this.readDb();
+    return (
+      (db.agentSessions ?? []).find(
+        (s) =>
+          s.sessionId === sessionId &&
+          (!userId || s.userId === userId) &&
+          (!workspaceId || s.workspaceId === workspaceId)
+      ) ?? null
+    );
+  }
+
+  public async listAgentSessions(
+    options: { userId?: string; workspaceId?: string; limit?: number } = {}
+  ): Promise<AgentSessionRecord[]> {
+    const db = await this.readDb();
+    return (db.agentSessions ?? [])
+      .filter((s) => (!options.userId || s.userId === options.userId) && (!options.workspaceId || s.workspaceId === options.workspaceId))
+      .slice(0, options.limit ?? 20);
+  }
+
+  public async recordUserFeedback(feedback: UserFeedbackRecord): Promise<void> {
+    await this.withWriteLock((db) => {
+      const list = db.userFeedback ?? [];
+      list.unshift(feedback);
+      db.userFeedback = list.slice(0, 500);
+    });
+  }
+
+  public async getUserFeedback(
+    options: { userId?: string; targetId?: string; limit?: number } = {}
+  ): Promise<UserFeedbackRecord[]> {
+    const db = await this.readDb();
+    return (db.userFeedback ?? [])
+      .filter((f) => (!options.userId || f.userId === options.userId) && (!options.targetId || f.targetId === options.targetId))
+      .slice(0, options.limit ?? 50);
+  }
+
+  public async listMemoryEntries(options: {
+    userId: string;
+    workspaceId?: string;
+    tier?: MemoryTier;
+    onlyConfirmed?: boolean;
+    limit?: number;
+  }): Promise<AgentMemoryEntry[]> {
+    const db = await this.readDb();
+    const nowIso = new Date().toISOString();
+    return (db.agentMemory ?? [])
+      .filter(
+        (m) =>
+          m.userId === options.userId &&
+          (!options.workspaceId || m.workspaceId === options.workspaceId) &&
+          (!options.tier || m.tier === options.tier) &&
+          (!options.onlyConfirmed || m.confirmed) &&
+          (!m.expiresAt || m.expiresAt > nowIso)
+      )
+      .slice(0, options.limit ?? 50);
+  }
+
+  public async upsertMemoryEntry(entry: AgentMemoryEntry): Promise<AgentMemoryEntry> {
+    return this.withWriteLock((db) => {
+      const list = db.agentMemory ?? [];
+      const idx = list.findIndex(
+        (m) =>
+          m.userId === entry.userId &&
+          m.workspaceId === entry.workspaceId &&
+          m.tier === entry.tier &&
+          m.memoryKey === entry.memoryKey
+      );
+      if (idx >= 0) list[idx] = entry;
+      else list.unshift(entry);
+      db.agentMemory = list;
+      return entry;
+    });
+  }
+
+  public async deleteMemoryEntry(
+    id: string,
+    userId: string,
+    workspaceId?: string
+  ): Promise<boolean> {
+    return this.withWriteLock((db) => {
+      const list = db.agentMemory ?? [];
+      const before = list.length;
+      db.agentMemory = list.filter(
+        (m) => !(m.id === id && m.userId === userId && (!workspaceId || m.workspaceId === workspaceId))
+      );
+      return db.agentMemory.length < before;
+    });
+  }
+
+  public async listKgEntities(
+    options: { entityType?: KgEntityType; query?: string; limit?: number } = {}
+  ): Promise<KgEntity[]> {
+    const db = await this.readDb();
+    const q = options.query?.trim().toLowerCase();
+    return (db.kgEntities ?? [])
+      .filter(
+        (e) =>
+          (!options.entityType || e.entityType === options.entityType) &&
+          (!q || e.name.toLowerCase().includes(q) || e.normalizedKey.toLowerCase().includes(q))
+      )
+      .slice(0, options.limit ?? 200);
+  }
+
+  public async upsertKgEntities(entities: KgEntity[]): Promise<number> {
+    if (entities.length === 0) return 0;
+    return this.withWriteLock((db) => {
+      const map = new Map((db.kgEntities ?? []).map((e) => [e.normalizedKey, e]));
+      for (const ent of entities) map.set(ent.normalizedKey, ent);
+      db.kgEntities = Array.from(map.values());
+      return entities.length;
+    });
+  }
+
+  public async listKgEdges(
+    options: { entityId?: string; relationType?: KgRelationType; limit?: number } = {}
+  ): Promise<KgEdge[]> {
+    const db = await this.readDb();
+    return (db.kgEdges ?? [])
+      .filter(
+        (e) =>
+          (!options.entityId || e.sourceEntityId === options.entityId || e.targetEntityId === options.entityId) &&
+          (!options.relationType || e.relationType === options.relationType)
+      )
+      .slice(0, options.limit ?? 400);
+  }
+
+  public async upsertKgEdges(edges: KgEdge[]): Promise<number> {
+    if (edges.length === 0) return 0;
+    return this.withWriteLock((db) => {
+      const map = new Map((db.kgEdges ?? []).map((e) => [e.id, e]));
+      for (const edge of edges) map.set(edge.id, edge);
+      db.kgEdges = Array.from(map.values());
+      return edges.length;
     });
   }
 

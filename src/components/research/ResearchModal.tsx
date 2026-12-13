@@ -36,6 +36,7 @@ interface ResearchModalProps {
 }
 
 const RETRIEVAL_MODE_LABELS: Record<RetrievalMode, string> = {
+  graph_rag: "Graph RAG",
   hybrid_reranked: "Hybrid + Reranked",
   hybrid_rrf: "Hybrid (RRF)",
   semantic: "Semantic Vector",

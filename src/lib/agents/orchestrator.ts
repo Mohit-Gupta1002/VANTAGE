@@ -12,6 +12,10 @@ import type {
 import { executeVantageMcpTool, type McpToolResult } from "../mcp/tools";
 import { AgentMemoryStore } from "../memory/agentMemoryStore";
 import { executeResearchQuery } from "../research";
+import {
+  reconcileAiExecutionBudget,
+  reserveAiExecutionBudget,
+} from "../security/budget";
 import { detectPromptInjection, sanitizeExternalText } from "../security/sanitize";
 import type { IntelligenceStore } from "../storage";
 
@@ -25,6 +29,8 @@ export interface OrchestratorRunOptions {
   humanApproved?: boolean;
   requestSaveId?: string;
   allowLiveLlm?: boolean;
+  userId?: string;
+  workspaceId?: string;
   maxToolCalls?: number;
   maxDuplicateCalls?: number;
   adkServiceUrl?: string;
@@ -72,6 +78,21 @@ async function tryExternalAdkService(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (token) headers["x-vantage-token"] = token;
 
+  const hasKey = Boolean(
+    process.env.GEMINI_API_KEY?.trim() && !process.env.GEMINI_API_KEY.includes("your_")
+  );
+  const needsLiveBudget = Boolean(opts.allowLiveLlm && opts.authorized && hasKey);
+  let reservationId: string | undefined;
+  let actualUsd = 0;
+
+  if (needsLiveBudget) {
+    const reservation = await reserveAiExecutionBudget(0.025);
+    if (!reservation.allowed) {
+      return null;
+    }
+    reservationId = reservation.reservationId;
+  }
+
   try {
     const res = await fetch(`${baseUrl}/run`, {
       method: "POST",
@@ -84,12 +105,13 @@ async function tryExternalAdkService(
         callerAuthorized: opts.authorized,
         humanApproved: Boolean(opts.humanApproved),
         requestSaveId: opts.requestSaveId,
-        allowLiveLlm: opts.allowLiveLlm ?? true,
+        allowLiveLlm: Boolean(opts.allowLiveLlm && opts.authorized),
       }),
       signal: AbortSignal.timeout(25_000),
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as Record<string, unknown>;
+    actualUsd = Number((raw.tokenUsage as Record<string, unknown> | undefined)?.estimatedUsd ?? 0);
     const evData = (raw.evidenceData ?? {}) as Partial<ResearchReport>;
     const researchReport: ResearchReport = {
       id: `rep-adk-${Date.now()}`,
@@ -153,6 +175,10 @@ async function tryExternalAdkService(
     };
   } catch {
     return null;
+  } finally {
+    if (reservationId) {
+      await reconcileAiExecutionBudget(reservationId, actualUsd);
+    }
   }
 }
 

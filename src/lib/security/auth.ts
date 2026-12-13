@@ -62,6 +62,13 @@ export function getConfiguredAccessToken(): string | null {
   return null;
 }
 
+export function getConfiguredOperatorScope(): { userId: string; workspaceId: string } {
+  return {
+    userId: process.env.VANTAGE_OPERATOR_ID?.trim() || "workstation-owner",
+    workspaceId: process.env.VANTAGE_WORKSPACE_ID?.trim() || "default",
+  };
+}
+
 function getSigningSecret(): string {
   return (
     process.env.VANTAGE_SESSION_SECRET?.trim() ||
@@ -70,9 +77,13 @@ function getSigningSecret(): string {
   );
 }
 
-export function createSessionCookieValue(ttlSeconds = 8 * 3600): string {
+export function createSessionCookieValue(
+  ttlSeconds = 8 * 3600,
+  operatorId = getConfiguredOperatorScope().userId
+): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `v1.${exp}`;
+  const safeOp = operatorId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) || "workstation-owner";
+  const payload = `v2.${exp}.${safeOp}`;
   const sig = crypto
     .createHmac("sha256", getSigningSecret())
     .update(payload)
@@ -80,25 +91,44 @@ export function createSessionCookieValue(ttlSeconds = 8 * 3600): string {
   return `${payload}.${sig}`;
 }
 
-export function verifySessionCookieValue(cookieVal: string | undefined): boolean {
-  if (!cookieVal) return false;
+export function verifySessionCookieValue(
+  cookieVal: string | undefined
+): { valid: boolean; operatorId?: string } {
+  if (!cookieVal) return { valid: false };
   const parts = cookieVal.split(".");
-  if (parts.length !== 3 || parts[0] !== "v1") return false;
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-
-  const payload = `${parts[0]}.${parts[1]}`;
-  const expectedSig = crypto
-    .createHmac("sha256", getSigningSecret())
-    .update(payload)
-    .digest("hex");
-  return timingSafeMatch(parts[2], expectedSig);
+  if (parts.length === 3 && parts[0] === "v1") {
+    const exp = Number(parts[1]);
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return { valid: false };
+    const payload = `${parts[0]}.${parts[1]}`;
+    const expectedSig = crypto
+      .createHmac("sha256", getSigningSecret())
+      .update(payload)
+      .digest("hex");
+    return timingSafeMatch(parts[2], expectedSig)
+      ? { valid: true, operatorId: getConfiguredOperatorScope().userId }
+      : { valid: false };
+  }
+  if (parts.length === 4 && parts[0] === "v2") {
+    const exp = Number(parts[1]);
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return { valid: false };
+    const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+    const expectedSig = crypto
+      .createHmac("sha256", getSigningSecret())
+      .update(payload)
+      .digest("hex");
+    return timingSafeMatch(parts[3], expectedSig)
+      ? { valid: true, operatorId: parts[2] }
+      : { valid: false };
+  }
+  return { valid: false };
 }
 
 export interface AuthCheckResult {
   authorized: boolean;
   mode: "token" | "session_cookie" | "dev_local" | "rejected";
   authRequired: boolean;
+  authenticatedUserId?: string;
+  authenticatedWorkspaceId?: string;
   reason?: string;
 }
 
@@ -142,18 +172,28 @@ export function verifyWorkstationAuthorization(request: NextRequest): AuthCheckR
     request.headers.get("x-vantage-ingest-token")?.trim() ||
     bearerToken;
 
+  const scope = getConfiguredOperatorScope();
   const sessionCookie = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (verifySessionCookieValue(sessionCookie)) {
+  const sessionCheck = verifySessionCookieValue(sessionCookie);
+  if (sessionCheck.valid) {
     return {
       authorized: true,
       mode: "session_cookie",
       authRequired: Boolean(configuredToken || process.env.NODE_ENV === "production"),
+      authenticatedUserId: sessionCheck.operatorId ?? scope.userId,
+      authenticatedWorkspaceId: scope.workspaceId,
     };
   }
 
   if (configuredToken) {
     if (headerToken && timingSafeMatch(headerToken, configuredToken)) {
-      return { authorized: true, mode: "token", authRequired: true };
+      return {
+        authorized: true,
+        mode: "token",
+        authRequired: true,
+        authenticatedUserId: scope.userId,
+        authenticatedWorkspaceId: scope.workspaceId,
+      };
     }
     return {
       authorized: false,
@@ -182,7 +222,57 @@ export function verifyWorkstationAuthorization(request: NextRequest): AuthCheckR
     };
   }
 
-  return { authorized: true, mode: "dev_local", authRequired: false };
+  return {
+    authorized: true,
+    mode: "dev_local",
+    authRequired: false,
+    authenticatedUserId: scope.userId,
+    authenticatedWorkspaceId: scope.workspaceId,
+  };
+}
+
+/**
+ * Resolves the authoritative single-user workstation operator identity from server auth state.
+ * Explicitly rejects caller-supplied x-vantage-user / x-vantage-workspace spoofing headers with 403.
+ */
+export function resolveServerOperatorIdentity(
+  request: NextRequest,
+  auth: AuthCheckResult
+):
+  | { ok: true; userId: string; workspaceId: string }
+  | { ok: false; status: number; error: string } {
+  if (!auth.authorized || !auth.authenticatedUserId) {
+    return {
+      ok: false,
+      status: 401,
+      error: auth.reason ?? "Authentication required for operator-scoped resources.",
+    };
+  }
+
+  const expectedUserId = auth.authenticatedUserId;
+  const expectedWorkspaceId =
+    auth.authenticatedWorkspaceId ?? getConfiguredOperatorScope().workspaceId;
+
+  const requestedUser = request.headers.get("x-vantage-user")?.trim();
+  const requestedWorkspace = request.headers.get("x-vantage-workspace")?.trim();
+
+  if (
+    (requestedUser && requestedUser !== expectedUserId) ||
+    (requestedWorkspace && requestedWorkspace !== expectedWorkspaceId)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        "Caller-supplied userId/workspaceId header mismatch rejected; VANTAGE enforces a single authenticated operator boundary.",
+    };
+  }
+
+  return {
+    ok: true,
+    userId: expectedUserId,
+    workspaceId: expectedWorkspaceId,
+  };
 }
 
 /**

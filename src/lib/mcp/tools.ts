@@ -532,38 +532,43 @@ export async function executeVantageMcpTool(
     if (toolName === "search_knowledge_graph") {
       const parsed = SearchKnowledgeGraphSchema.parse(rawArgs);
       const q = sanitizeExternalText(parsed.query, 250);
-      const entities = await store.listKgEntities({
+      const queryTerms = q
+        .toLowerCase()
+        .split(/[^a-z0-9_+.-]+/)
+        .filter((t) => t.length >= 2);
+      const subgraph = await store.queryKgSubgraph({
+        queryTerms: queryTerms.length > 0 ? queryTerms : undefined,
         entityType: parsed.entityType as KgEntityType | undefined,
-        query: q,
-        limit: parsed.limit ?? 15,
+        maxHops: 1,
+        maxNodes: parsed.limit ?? 15,
+        maxEdges: 60,
       });
-      const fallbackLinked =
-        entities.length > 0
-          ? entities
-          : linkQueryEntities(q, await store.listKgEntities({ limit: 300 }), parsed.limit ?? 10);
-      logEvent("info", "mcp_tool_executed", { toolName, count: fallbackLinked.length });
+      const fallbackLinked = linkQueryEntities(q, subgraph.entities, parsed.limit ?? 10);
+      const outEntities = fallbackLinked.length > 0 ? fallbackLinked : subgraph.entities.slice(0, parsed.limit ?? 15);
+      logEvent("info", "mcp_tool_executed", { toolName, count: outEntities.length });
       return {
         ok: true,
         toolName,
         readOnly: true,
         status: "ok",
         durationMs: Number((performance.now() - t0).toFixed(2)),
-        data: { count: fallbackLinked.length, entities: fallbackLinked },
+        data: { count: outEntities.length, entities: outEntities },
       };
     }
 
     if (toolName === "get_entity_relationships") {
       const parsed = GetEntityRelationshipsSchema.parse(rawArgs);
       const entityId = sanitizeExternalText(parsed.entityId, 120);
-      const [entities, directEdges, allEdges] = await Promise.all([
-        store.listKgEntities({ limit: 400 }),
-        store.listKgEdges({ entityId, limit: parsed.limit ?? 25 }),
-        store.listKgEdges({ limit: 600 }),
-      ]);
+      const subgraph = await store.queryKgSubgraph({
+        seedEntityIds: [entityId],
+        maxHops: parsed.maxHops ?? 2,
+        maxNodes: 80,
+        maxEdges: Math.max(25, (parsed.limit ?? 12) * 5),
+      });
       const paths = traverseBoundedPaths({
         seedEntityIds: [entityId],
-        entities,
-        edges: allEdges,
+        entities: subgraph.entities,
+        edges: subgraph.edges,
         maxHops: parsed.maxHops ?? 2,
         maxPaths: parsed.limit ?? 12,
       });
@@ -574,7 +579,12 @@ export async function executeVantageMcpTool(
         readOnly: true,
         status: "ok",
         durationMs: Number((performance.now() - t0).toFixed(2)),
-        data: { entityId, edgesCount: directEdges.length, edges: directEdges, paths },
+        data: {
+          entityId,
+          edgesCount: subgraph.edges.length,
+          edges: subgraph.edges.slice(0, parsed.limit ?? 25),
+          paths,
+        },
       };
     }
 

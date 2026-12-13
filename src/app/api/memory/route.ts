@@ -1,25 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getVantageCache } from "@/lib/cache/redisCache";
 import { AgentMemoryStore } from "@/lib/memory/agentMemoryStore";
-import { verifyWorkstationAuthorization } from "@/lib/security/auth";
+import {
+  resolveServerOperatorIdentity,
+  verifyWorkstationAuthorization,
+} from "@/lib/security/auth";
 import type { MemoryTier } from "@/types";
-
-function getUserScope(request: NextRequest): { userId: string; workspaceId: string } {
-  const userId = request.headers.get("x-vantage-user")?.trim() || "workstation-owner";
-  const workspaceId = request.headers.get("x-vantage-workspace")?.trim() || "default";
-  return { userId, workspaceId };
-}
 
 export async function GET(request: NextRequest) {
   const auth = verifyWorkstationAuthorization(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { error: auth.reason ?? "Authentication required for agent memory access." },
-      { status: 401 }
-    );
+  const identity = resolveServerOperatorIdentity(request, auth);
+  if (!identity.ok) {
+    return NextResponse.json({ error: identity.error }, { status: identity.status });
   }
 
-  const { userId, workspaceId } = getUserScope(request);
+  const { userId, workspaceId } = identity;
   const { searchParams } = new URL(request.url);
   const tierParam = searchParams.get("tier") as MemoryTier | null;
   const onlyConfirmed = searchParams.get("confirmed") === "true";
@@ -43,14 +38,12 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const auth = verifyWorkstationAuthorization(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { error: auth.reason ?? "Authentication required to store memory." },
-      { status: 401 }
-    );
+  const identity = resolveServerOperatorIdentity(request, auth);
+  if (!identity.ok) {
+    return NextResponse.json({ error: identity.error }, { status: identity.status });
   }
 
-  const { userId, workspaceId } = getUserScope(request);
+  const { userId, workspaceId } = identity;
   const body = (await request.json().catch(() => null)) as {
     tier?: MemoryTier;
     memoryKey?: string;
@@ -91,14 +84,12 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   const auth = verifyWorkstationAuthorization(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { error: auth.reason ?? "Authentication required to edit memory." },
-      { status: 401 }
-    );
+  const identity = resolveServerOperatorIdentity(request, auth);
+  if (!identity.ok) {
+    return NextResponse.json({ error: identity.error }, { status: identity.status });
   }
 
-  const { userId, workspaceId } = getUserScope(request);
+  const { userId, workspaceId } = identity;
   const body = (await request.json().catch(() => null)) as {
     id?: string;
     content?: string;
@@ -125,14 +116,12 @@ export async function PATCH(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   const auth = verifyWorkstationAuthorization(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { error: auth.reason ?? "Authentication required to delete memory." },
-      { status: 401 }
-    );
+  const identity = resolveServerOperatorIdentity(request, auth);
+  if (!identity.ok) {
+    return NextResponse.json({ error: identity.error }, { status: identity.status });
   }
 
-  const { userId, workspaceId } = getUserScope(request);
+  const { userId, workspaceId } = identity;
   const { searchParams } = new URL(request.url);
   const id = searchParams.get("id")?.trim();
   if (!id) {

@@ -11,6 +11,7 @@ export interface RedisClientLike {
   incrbyfloat(key: string, increment: number): Promise<string>;
   expire(key: string, seconds: number): Promise<number>;
   keys(pattern: string): Promise<string[]>;
+  eval?(script: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
   quit(): Promise<unknown>;
 }
 
@@ -230,6 +231,21 @@ export class VantageCacheService {
     const next = Number((prev + delta).toFixed(8));
     this.setMemory(key, String(next), ttlSeconds);
     return next;
+  }
+
+  public async evalLua(
+    script: string,
+    keys: string[],
+    args: Array<string | number>
+  ): Promise<unknown | null> {
+    if (this.redis && this.redisHealthy && typeof this.redis.eval === "function") {
+      try {
+        return await this.redis.eval(script, keys.length, ...keys, ...args);
+      } catch {
+        this.redisHealthy = false;
+      }
+    }
+    return null;
   }
 
   public async getFloat(key: string): Promise<number> {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { executeResearchQuery } from "@/lib/research";
 import { checkRateLimit, getClientIdentifier, verifyWorkstationAuthorization } from "@/lib/security/auth";
-import { checkAiExecutionBudget } from "@/lib/security/budget";
+import { checkAiExecutionBudgetAsync } from "@/lib/security/budget";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
 import type { DomainType, OpportunityCategory, RemoteAvailability, RetrievalMode } from "@/types";
 
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
         authOrBudgetDisclosure =
           "Cloud Gemini execution requires workstation authentication; ran deterministic offline fallback instead.";
       } else {
-        const budget = checkAiExecutionBudget(0.01);
+        const budget = await checkAiExecutionBudgetAsync(0.01);
         if (!budget.allowed) {
           if (body?.requireLiveModel) {
             return NextResponse.json(

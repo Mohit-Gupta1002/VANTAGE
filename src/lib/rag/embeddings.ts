@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import { tokenizeText } from "../research/bm25";
 import type { IntelligenceStore } from "../storage";
 import { logEvent } from "../logging/logger";
-import { checkAiExecutionBudget, recordAiSpend } from "../security/budget";
+import {
+  checkAiExecutionBudget,
+  reconcileAiExecutionBudget,
+  reserveAiExecutionBudget,
+} from "../security/budget";
 import { resolveEmbeddingSpace } from "../storage/pgvector";
 
 export interface RagEmbeddingProvider {
@@ -232,20 +236,36 @@ export class CachedEmbeddingService {
       }
 
       let tokensProcessed = 0;
+      let reservationId: string | undefined;
+      let actualUsd = 0;
       if (missingTexts.length > 0) {
-        const computed = await provider.embedBatch(missingTexts);
-        for (let m = 0; m < missingIndices.length; m++) {
-          const origIdx = missingIndices[m];
-          vectors[origIdx] = computed[m];
-          tokensProcessed += Math.max(1, Math.ceil(missingTexts[m].split(/\s+/).length * 1.3));
-          await this.store.setCachedEmbedding(provider.modelId, hashes[origIdx], computed[m]);
+        if (provider.providerKind === "gemini") {
+          const reservation = await reserveAiExecutionBudget(0.005);
+          if (!reservation.allowed) {
+            throw new Error(reservation.reason ?? "Cloud AI embedding budget exceeded.");
+          }
+          reservationId = reservation.reservationId;
+        }
+        try {
+          const computed = await provider.embedBatch(missingTexts);
+          for (let m = 0; m < missingIndices.length; m++) {
+            const origIdx = missingIndices[m];
+            vectors[origIdx] = computed[m];
+            tokensProcessed += Math.max(1, Math.ceil(missingTexts[m].split(/\s+/).length * 1.3));
+            await this.store.setCachedEmbedding(provider.modelId, hashes[origIdx], computed[m]);
+          }
+          actualUsd =
+            provider.providerKind === "gemini"
+              ? Number(((tokensProcessed / 1_000_000) * 0.025).toFixed(8))
+              : 0;
+        } finally {
+          if (reservationId) {
+            await reconcileAiExecutionBudget(reservationId, actualUsd);
+          }
         }
       }
 
-      const estimatedUsd =
-        provider.providerKind === "gemini"
-          ? Number(((tokensProcessed / 1_000_000) * 0.025).toFixed(8))
-          : 0;
+      const estimatedUsd = actualUsd;
 
       return {
         vectors: vectors as number[][],
@@ -260,9 +280,6 @@ export class CachedEmbeddingService {
 
     try {
       const result = await tryProvider(activeProvider);
-      if (result.estimatedUsd > 0) {
-        recordAiSpend(result.estimatedUsd);
-      }
       return { ...result, fallbackDisclosure };
     } catch (err) {
       logEvent("warn", "primary_embedding_failed_falling_back_to_local", {

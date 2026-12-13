@@ -36,9 +36,12 @@ import {
 } from "../src/lib/rag";
 import {
   checkAiExecutionBudget,
+  reconcileAiExecutionBudget,
   recordAiSpend,
+  reserveAiExecutionBudget,
   resetAiBudgetForTests,
 } from "../src/lib/security/budget";
+import { GET as memoryGet } from "../src/app/api/memory/route";
 import { executeVantageMcpTool } from "../src/lib/mcp/tools";
 import { executeAgenticResearch } from "../src/lib/agents/orchestrator";
 import { runPhase3AgentComparison } from "../src/lib/evaluation/phase3Eval";
@@ -514,8 +517,8 @@ test("Auth boundary: private endpoints enforce token/session in production and c
 
   try {
     const cookieVal = createSessionCookieValue(600);
-    assert.equal(verifySessionCookieValue(cookieVal), true);
-    assert.equal(verifySessionCookieValue(`${cookieVal}tamper`), false);
+    assert.equal(verifySessionCookieValue(cookieVal).valid, true);
+    assert.equal(verifySessionCookieValue(`${cookieVal}tamper`).valid, false);
 
     const unauthReq = makeReq({ host: "localhost:3000" });
     assert.equal(verifyWorkstationAuthorization(unauthReq).authorized, false);
@@ -1225,6 +1228,13 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
     opps: new Map<string, string>(),
     sigs: new Map<string, string>(),
     chunks: new Map<string, { payload: string; model: string; space: string; dim: number }>(),
+    embCache: new Map<string, { model_id: string; content_hash: string; vector_json: string }>(),
+    memories: new Map<string, string>(),
+    feedback: new Map<string, string>(),
+    history: new Map<string, string>(),
+    sessions: new Map<string, string>(),
+    kgEntities: new Map<string, string>(),
+    kgEdges: new Map<string, string>(),
     saved: new Map<string, string>([
       [
         "existing-saved-pg",
@@ -1300,6 +1310,80 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
       return {
         rows: Array.from(state.chunks.values()).map((c) => ({ payload_json: c.payload })) as unknown as R[],
         rowCount: state.chunks.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO embedding_cache")) {
+      state.embCache.set(String(params[0]), {
+        model_id: String(params[1]),
+        content_hash: String(params[3]),
+        vector_json: String(params[4]),
+      });
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT model_id, content_hash, vector_json FROM embedding_cache")) {
+      return {
+        rows: Array.from(state.embCache.values()) as unknown as R[],
+        rowCount: state.embCache.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO agent_memory")) {
+      state.memories.set(String(params[0]), String(params[9]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM agent_memory")) {
+      return {
+        rows: Array.from(state.memories.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.memories.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO user_feedback")) {
+      state.feedback.set(String(params[0]), String(params[5]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM user_feedback")) {
+      return {
+        rows: Array.from(state.feedback.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.feedback.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO research_history")) {
+      state.history.set(String(params[0]), String(params[8]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM research_history")) {
+      return {
+        rows: Array.from(state.history.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.history.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO agent_sessions")) {
+      state.sessions.set(String(params[0]), String(params[6]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM agent_sessions")) {
+      return {
+        rows: Array.from(state.sessions.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.sessions.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO kg_entities")) {
+      state.kgEntities.set(String(params[1]), String(params[6]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM kg_entities")) {
+      return {
+        rows: Array.from(state.kgEntities.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.kgEntities.size,
+      };
+    }
+    if (norm.startsWith("INSERT INTO kg_edges")) {
+      state.kgEdges.set(String(params[0]), String(params[7]));
+      return { rows: [] as R[], rowCount: 1 };
+    }
+    if (norm.startsWith("SELECT payload_json FROM kg_edges")) {
+      return {
+        rows: Array.from(state.kgEdges.values()).map((p) => ({ payload_json: p })) as unknown as R[],
+        rowCount: state.kgEdges.size,
       };
     }
     if (norm.includes("embedding_hash_256 <=>") || norm.includes("embedding_neural_768 <=>")) {
@@ -1657,6 +1741,147 @@ test("Phase 4 Graph RAG: multi-hop reasoning across regulations, document intell
   assert.equal(p4.memoryAndCacheMetrics.staleCacheInvalidationPassed, true);
   assert.equal(p4.knowledgeGraphMetrics.adversarialFalseRelationshipRejectionRate.estimate, 1);
   assert.equal(p4.concurrencyAndCost.concurrentSucceededCount, 10);
+});
+
+test("Phase 5 Audit Remediation: header spoof 403 block, atomic concurrent budget reservation/reconciliation, un-truncated KG subgraph & full 11-table checksum migration", async () => {
+  // B.1: Header identity spoofing is rejected with 403 even with a valid admin token
+  const origAdmin = process.env.VANTAGE_ADMIN_TOKEN;
+  process.env.VANTAGE_ADMIN_TOKEN = "partb-admin-secret";
+  try {
+    const spoofReq = new NextRequest("http://127.0.0.1:3000/api/memory", {
+      method: "GET",
+      headers: {
+        "x-vantage-token": "partb-admin-secret",
+        "x-vantage-user": "spoofed-other-user",
+      },
+    });
+    const spoofRes = await memoryGet(spoofReq);
+    assert.equal(spoofRes.status, 403);
+  } finally {
+    if (origAdmin === undefined) delete process.env.VANTAGE_ADMIN_TOKEN;
+    else process.env.VANTAGE_ADMIN_TOKEN = origAdmin;
+  }
+
+  // B.2: Atomic concurrent budget reservation prevents TOCTOU race and reconciles refunds cleanly
+  resetAiBudgetForTests();
+  const cfg = { maxRequestsPerHour: 2, maxDailyUsd: 0.05, maxInputChars: 16_000 };
+  const reservations = await Promise.all([
+    reserveAiExecutionBudget(0.03, cfg),
+    reserveAiExecutionBudget(0.03, cfg),
+    reserveAiExecutionBudget(0.03, cfg),
+  ]);
+  const allowedCount = reservations.filter((r) => r.allowed).length;
+  assert.equal(allowedCount, 1); // Only 1 * $0.03 fits inside $0.05 cap!
+  const winner = reservations.find((r) => r.allowed)!;
+  await reconcileAiExecutionBudget(winner.reservationId, 0.01); // Refund $0.02 unused margin
+  const nextReserve = await reserveAiExecutionBudget(0.03, cfg);
+  assert.equal(nextReserve.allowed, true); // $0.01 + $0.03 = $0.04 <= $0.05 AND reqs=2 <= 2!
+  await reconcileAiExecutionBudget(nextReserve.reservationId, 0.01);
+  resetAiBudgetForTests();
+
+  // B.4: Indexed query-specific subgraph retrieval must find target entities even with >500 unrelated entities
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+  const fillerEntities = Array.from({ length: 520 }, (_, i) => ({
+    id: `ent-filler-${i}`,
+    normalizedKey: `technology:filler-${i}`,
+    name: `FillerTech-${i}`,
+    entityType: "technology" as const,
+    aliases: [],
+    provenance: "filler-test",
+    extractionMethod: "deterministic_extractor" as const,
+    verificationStatus: "verified_evidence" as const,
+    evidenceExcerpts: [`Filler node ${i}`],
+    createdAt: NOW,
+    updatedAt: `2026-12-01T00:00:00.000Z`,
+  }));
+  const targetA = {
+    id: "ent-quantum-needle",
+    normalizedKey: "technology:quantum lithography needle",
+    name: "Quantum Lithography Needle",
+    entityType: "technology" as const,
+    aliases: ["QLN"],
+    provenance: "needle-doc",
+    extractionMethod: "deterministic_extractor" as const,
+    verificationStatus: "verified_evidence" as const,
+    evidenceExcerpts: ["Quantum Lithography Needle fellowship run by Quantum Foundry."],
+    createdAt: NOW,
+    updatedAt: `2025-01-01T00:00:00.000Z`, // Old timestamp so LIMIT 400 ORDER BY updated_at DESC would truncate it!
+  };
+  const targetB = {
+    id: "ent-quantum-foundry",
+    normalizedKey: "organization:quantum foundry",
+    name: "Quantum Foundry",
+    entityType: "organization" as const,
+    aliases: [],
+    provenance: "needle-doc",
+    extractionMethod: "deterministic_extractor" as const,
+    verificationStatus: "verified_evidence" as const,
+    evidenceExcerpts: ["Quantum Foundry sponsors fellowships."],
+    createdAt: NOW,
+    updatedAt: `2025-01-01T00:00:00.000Z`,
+  };
+  await sqlite.upsertKgEntities([...fillerEntities, targetA, targetB]);
+  await sqlite.upsertKgEdges([
+    {
+      id: "edge-needle-bridge",
+      sourceEntityId: targetA.id,
+      targetEntityId: targetB.id,
+      relationType: "AFFILIATED_WITH",
+      provenance: "needle-doc",
+      verificationStatus: "verified_evidence",
+      weight: 0.92,
+      evidenceExcerpt: "Quantum Lithography Needle fellowship run by Quantum Foundry.",
+      extractionMethod: "deterministic_extractor",
+      sourceDocId: "needle-doc",
+      sourceUrl: "https://example.org/needle",
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ]);
+
+  const sub = await sqlite.queryKgSubgraph({
+    queryTerms: ["quantum", "lithography", "needle"],
+    maxHops: 2,
+    maxNodes: 20,
+    maxEdges: 20,
+  });
+  assert.ok(sub.totalEntities >= 522);
+  assert.ok(sub.entities.some((e) => e.id === targetA.id));
+  assert.ok(sub.entities.some((e) => e.id === targetB.id));
+  assert.ok(sub.edges.some((e) => e.id === "edge-needle-bridge"));
+
+  // B.5: Complete 11-table SQLite -> SQLite(target) migration with content checksum verification
+  await sqlite.setCachedEmbedding("vantage-local-semantic-hash-v1", "hash-abc", [0.1, 0.2, 0.3]);
+  const mem = new AgentMemoryStore(sqlite, new VantageCacheService("memory_fallback"));
+  await mem.upsertMemory({
+    userId: "workstation-owner",
+    workspaceId: "default",
+    tier: "semantic",
+    memoryKey: "pref-check",
+    content: "Track Bengaluru research fellowships",
+    provenance: "test",
+    consentGranted: true,
+    confirmed: true,
+  });
+  await mem.recordFeedback({
+    userId: "workstation-owner",
+    workspaceId: "default",
+    targetType: "opportunity",
+    targetId: "opp-mig-check",
+    action: "save",
+    consentForMemory: false,
+  });
+  const targetSqlite = new SqliteIntelligenceStore(":memory:");
+  const fullMig = await migrateSqliteToPostgres(sqlite, targetSqlite);
+  assert.equal(fullMig.integrityVerified, true);
+  assert.equal(fullMig.tables.length, 11);
+  assert.ok(fullMig.tables.every((t) => t.digestMatched && t.missingIdsCount === 0));
+  assert.ok(fullMig.tables.find((t) => t.table === "embedding_cache")?.sourceCount === 1);
+  assert.ok(fullMig.tables.find((t) => t.table === "agent_memory")?.sourceCount === 1);
+  assert.ok(fullMig.tables.find((t) => t.table === "user_feedback")?.sourceCount === 1);
+
+  await sqlite.close();
+  await targetSqlite.close();
 });
 
 after(async () => {

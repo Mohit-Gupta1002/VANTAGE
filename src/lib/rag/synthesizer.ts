@@ -1,7 +1,10 @@
 import type { ResearchClaim } from "../../types/index";
 import { logEvent } from "../logging/logger";
 import { tokenizeText } from "../research/bm25";
-import { recordAiSpend } from "../security/budget";
+import {
+  reconcileAiExecutionBudget,
+  reserveAiExecutionBudget,
+} from "../security/budget";
 
 export interface GroundedChunkInput {
   chunkId: string;
@@ -337,6 +340,21 @@ export async function synthesizeGroundedClaims(
     `Context:\n${numberedContext}`,
   ].join("\n\n");
 
+  const reservation = await reserveAiExecutionBudget(0.015);
+  if (!reservation.allowed) {
+    return {
+      claims: buildExtractiveClaims(chunks),
+      synthesisMode: "extractive_fallback",
+      fallbackDisclosure:
+        reservation.reason ??
+        "Cloud AI synthesis budget exhausted; fell back to deterministic extractive claims.",
+      llmInputTokens: 0,
+      llmOutputTokens: 0,
+      estimatedUsd: 0,
+    };
+  }
+
+  let reconciledUsd = 0;
   try {
     const res = await fetch(endpoint, {
       method: "POST",
@@ -375,7 +393,7 @@ export async function synthesizeGroundedClaims(
     const estimatedUsd = Number(
       (((inTokens / 1_000_000) * 0.15) + ((outTokens / 1_000_000) * 0.60)).toFixed(8)
     );
-    recordAiSpend(estimatedUsd);
+    reconciledUsd = estimatedUsd;
 
     if (supported.length === 0) {
       return {
@@ -409,5 +427,7 @@ export async function synthesizeGroundedClaims(
       llmOutputTokens: 0,
       estimatedUsd: 0,
     };
+  } finally {
+    await reconcileAiExecutionBudget(reservation.reservationId, reconciledUsd);
   }
 }

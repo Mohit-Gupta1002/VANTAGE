@@ -3,9 +3,10 @@ import { executeAgenticResearch } from "@/lib/agents/orchestrator";
 import {
   checkRateLimit,
   getClientIdentifier,
+  resolveServerOperatorIdentity,
   verifyWorkstationAuthorization,
 } from "@/lib/security/auth";
-import { checkAiExecutionBudget } from "@/lib/security/budget";
+import { checkAiExecutionBudgetAsync } from "@/lib/security/budget";
 import { sanitizeExternalText } from "@/lib/security/sanitize";
 import type { AgentExecutionMode, DomainType, RetrievalMode } from "@/types";
 
@@ -65,14 +66,18 @@ export async function POST(request: NextRequest) {
         : "hybrid_rrf";
 
     const auth = verifyWorkstationAuthorization(request);
+    const identity = resolveServerOperatorIdentity(request, auth);
     if (body?.requestSaveId && !auth.authorized) {
       return NextResponse.json(
         { error: auth.reason ?? "Authentication required for state-changing opportunity save requests." },
         { status: 401 }
       );
     }
+    if (!identity.ok && identity.status === 403) {
+      return NextResponse.json({ error: identity.error }, { status: 403 });
+    }
 
-    const budget = checkAiExecutionBudget(0.02);
+    const budget = await checkAiExecutionBudgetAsync(0.02);
     const allowLiveLlm = Boolean((body?.allowLiveLlm ?? true) && auth.authorized && budget.allowed);
 
     const observatory = await executeAgenticResearch({
@@ -87,6 +92,8 @@ export async function POST(request: NextRequest) {
         ? sanitizeExternalText(body.requestSaveId, 120)
         : undefined,
       allowLiveLlm,
+      userId: identity.ok ? identity.userId : undefined,
+      workspaceId: identity.ok ? identity.workspaceId : undefined,
     });
 
     if (!budget.allowed && observatory.fallbackDisclosure) {

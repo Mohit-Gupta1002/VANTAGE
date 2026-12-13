@@ -22,7 +22,10 @@ import type {
 } from "../../types/index";
 import { searchInMemoryChunksSpaceSafe } from "./pgvector";
 import type {
+  EmbeddingCacheExportRecord,
   IntelligenceStore,
+  KgSubgraphQueryOptions,
+  KgSubgraphResult,
   OpportunityQueryOptions,
   UpsertOpportunityOutcome,
   UpsertSignalOutcome,
@@ -314,6 +317,33 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
     });
   }
 
+  public async exportEmbeddingCache(limit = 5000): Promise<EmbeddingCacheExportRecord[]> {
+    const db = await this.readDb();
+    const out: EmbeddingCacheExportRecord[] = [];
+    for (const [k, vector] of Object.entries(db.embeddingCache ?? {})) {
+      const idx = k.indexOf("::");
+      if (idx <= 0) continue;
+      out.push({
+        modelId: k.slice(0, idx),
+        contentHash: k.slice(idx + 2),
+        vector,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  public async upsertEmbeddingCacheBatch(records: EmbeddingCacheExportRecord[]): Promise<number> {
+    if (records.length === 0) return 0;
+    return this.withWriteLock((db) => {
+      if (!db.embeddingCache) db.embeddingCache = {};
+      for (const r of records) {
+        db.embeddingCache[`${r.modelId}::${r.contentHash}`] = r.vector;
+      }
+      return records.length;
+    });
+  }
+
   public async searchChunksByVector(
     queryVector: number[],
     options: VectorSearchOptions
@@ -423,6 +453,11 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
       .slice(0, options.limit ?? 50);
   }
 
+  public async listAllMemoryEntries(limit = 5000): Promise<AgentMemoryEntry[]> {
+    const db = await this.readDb();
+    return (db.agentMemory ?? []).slice(0, limit);
+  }
+
   public async upsertMemoryEntry(entry: AgentMemoryEntry): Promise<AgentMemoryEntry> {
     return this.withWriteLock((db) => {
       const list = db.agentMemory ?? [];
@@ -500,6 +535,83 @@ export class JsonFileIntelligenceStore implements IntelligenceStore {
       db.kgEdges = Array.from(map.values());
       return edges.length;
     });
+  }
+
+  public async queryKgSubgraph(options: KgSubgraphQueryOptions): Promise<KgSubgraphResult> {
+    const db = await this.readDb();
+    const allEntities = db.kgEntities ?? [];
+    const allEdges = db.kgEdges ?? [];
+    const maxHops = Math.min(3, Math.max(1, options.maxHops ?? 2));
+    const maxNodes = Math.max(10, options.maxNodes ?? 150);
+    const maxEdges = Math.max(10, options.maxEdges ?? 250);
+
+    const degreeAll: Record<string, number> = {};
+    for (const e of allEdges) {
+      degreeAll[e.sourceEntityId] = (degreeAll[e.sourceEntityId] ?? 0) + 1;
+      degreeAll[e.targetEntityId] = (degreeAll[e.targetEntityId] ?? 0) + 1;
+    }
+
+    const terms = (options.queryTerms ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 2);
+    const seedSet = new Set<string>(options.seedEntityIds ?? []);
+    if (seedSet.size === 0) {
+      for (const ent of allEntities) {
+        if (options.entityType && ent.entityType !== options.entityType) continue;
+        if (terms.length === 0) {
+          seedSet.add(ent.id);
+          if (seedSet.size >= 8) break;
+        } else {
+          const hay = `${ent.name} ${ent.normalizedKey} ${ent.aliases.join(" ")}`.toLowerCase();
+          if (terms.some((t) => hay.includes(t))) {
+            seedSet.add(ent.id);
+            if (seedSet.size >= 16) break;
+          }
+        }
+      }
+    }
+
+    const visitedNodes = new Set<string>(seedSet);
+    let frontier = Array.from(seedSet);
+    const collectedEdges = new Map<string, KgEdge>();
+
+    for (let hop = 0; hop < maxHops && frontier.length > 0 && collectedEdges.size < maxEdges; hop++) {
+      const frontierSet = new Set(frontier);
+      const nextFrontier = new Set<string>();
+      for (const edge of allEdges) {
+        if (options.verifiedOnly && edge.verificationStatus !== "verified_evidence") continue;
+        if (!frontierSet.has(edge.sourceEntityId) && !frontierSet.has(edge.targetEntityId)) continue;
+        collectedEdges.set(edge.id, edge);
+        if (!visitedNodes.has(edge.sourceEntityId) && visitedNodes.size < maxNodes) {
+          visitedNodes.add(edge.sourceEntityId);
+          nextFrontier.add(edge.sourceEntityId);
+        }
+        if (!visitedNodes.has(edge.targetEntityId) && visitedNodes.size < maxNodes) {
+          visitedNodes.add(edge.targetEntityId);
+          nextFrontier.add(edge.targetEntityId);
+        }
+        if (collectedEdges.size >= maxEdges) break;
+      }
+      frontier = Array.from(nextFrontier);
+    }
+
+    const entById = new Map(allEntities.map((e) => [e.id, e]));
+    const subEntities = Array.from(visitedNodes)
+      .map((id) => entById.get(id))
+      .filter((e): e is KgEntity => Boolean(e))
+      .slice(0, maxNodes);
+
+    const degreeByEntity: Record<string, number> = {};
+    for (const ent of subEntities) {
+      degreeByEntity[ent.id] = degreeAll[ent.id] ?? 0;
+    }
+
+    return {
+      entities: subEntities,
+      edges: Array.from(collectedEdges.values()),
+      totalEntities: allEntities.length,
+      totalEdges: allEdges.length,
+      seedEntityIds: Array.from(seedSet),
+      degreeByEntity,
+    };
   }
 
   public async getStats(): Promise<StorageStats> {

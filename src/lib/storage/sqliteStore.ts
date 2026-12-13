@@ -23,7 +23,10 @@ import type {
 } from "../../types/index";
 import { searchInMemoryChunksSpaceSafe } from "./pgvector";
 import type {
+  EmbeddingCacheExportRecord,
   IntelligenceStore,
+  KgSubgraphQueryOptions,
+  KgSubgraphResult,
   OpportunityQueryOptions,
   UpsertOpportunityOutcome,
   UpsertSignalOutcome,
@@ -742,6 +745,37 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
       .run(cacheKey, modelId, contentHash, JSON.stringify(vector), new Date().toISOString());
   }
 
+  public async exportEmbeddingCache(limit = 5000): Promise<EmbeddingCacheExportRecord[]> {
+    const rows = this.db
+      .prepare("SELECT model_id, content_hash, vector_json FROM embedding_cache LIMIT ?")
+      .all(limit);
+    return rows.map((r) => ({
+      modelId: String(r.model_id),
+      contentHash: String(r.content_hash),
+      vector: JSON.parse(String(r.vector_json)) as number[],
+    }));
+  }
+
+  public async upsertEmbeddingCacheBatch(records: EmbeddingCacheExportRecord[]): Promise<number> {
+    if (records.length === 0) return 0;
+    const stmt = this.db.prepare(
+      `INSERT OR REPLACE INTO embedding_cache (cache_key, model_id, content_hash, vector_json, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const r of records) {
+        stmt.run(`${r.modelId}::${r.contentHash}`, r.modelId, r.contentHash, JSON.stringify(r.vector), now);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return records.length;
+  }
+
   public async searchChunksByVector(
     queryVector: number[],
     options: VectorSearchOptions
@@ -906,6 +940,13 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
     return rows.map((r) => JSON.parse(String(r.payload_json)) as AgentMemoryEntry);
   }
 
+  public async listAllMemoryEntries(limit = 5000): Promise<AgentMemoryEntry[]> {
+    const rows = this.db
+      .prepare("SELECT payload_json FROM agent_memory ORDER BY updated_at DESC LIMIT ?")
+      .all(limit);
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as AgentMemoryEntry);
+  }
+
   public async upsertMemoryEntry(entry: AgentMemoryEntry): Promise<AgentMemoryEntry> {
     this.db
       .prepare(
@@ -1059,6 +1100,111 @@ export class SqliteIntelligenceStore implements IntelligenceStore {
       throw err;
     }
     return edges.length;
+  }
+
+  public async queryKgSubgraph(options: KgSubgraphQueryOptions): Promise<KgSubgraphResult> {
+    const maxHops = Math.min(3, Math.max(1, options.maxHops ?? 2));
+    const maxNodes = Math.max(10, options.maxNodes ?? 150);
+    const maxEdges = Math.max(10, options.maxEdges ?? 250);
+
+    const totalEntities = Number(
+      (this.db.prepare("SELECT COUNT(*) as cnt FROM kg_entities").get() as { cnt?: number })?.cnt ?? 0
+    );
+    const totalEdges = Number(
+      (this.db.prepare("SELECT COUNT(*) as cnt FROM kg_edges").get() as { cnt?: number })?.cnt ?? 0
+    );
+
+    const seedSet = new Set<string>(options.seedEntityIds ?? []);
+    const terms = (options.queryTerms ?? [])
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 2);
+
+    if (seedSet.size === 0) {
+      const clauses: string[] = [];
+      const params: Array<string | number> = [];
+      if (options.entityType) {
+        clauses.push("entity_type = ?");
+        params.push(options.entityType);
+      }
+      if (terms.length > 0) {
+        const termOrs = terms.slice(0, 8).map(() => "(LOWER(name) LIKE ? OR LOWER(normalized_key) LIKE ? OR LOWER(payload_json) LIKE ?)");
+        clauses.push(`(${termOrs.join(" OR ")})`);
+        for (const t of terms.slice(0, 8)) {
+          const pat = `%${t}%`;
+          params.push(pat, pat, pat);
+        }
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      params.push(terms.length > 0 ? 24 : 8);
+      const seedRows = this.db
+        .prepare(`SELECT id FROM kg_entities ${whereSql} ORDER BY updated_at DESC LIMIT ?`)
+        .all(...params);
+      for (const r of seedRows) seedSet.add(String(r.id));
+    }
+
+    const visitedNodes = new Set<string>(seedSet);
+    let frontier = Array.from(seedSet);
+    const edgeMap = new Map<string, KgEdge>();
+
+    for (let hop = 0; hop < maxHops && frontier.length > 0 && edgeMap.size < maxEdges; hop++) {
+      const batch = frontier.slice(0, 40);
+      const placeholders = batch.map(() => "?").join(", ");
+      const verifiedClause = options.verifiedOnly ? "AND verification_status = 'verified_evidence'" : "";
+      const edgeRows = this.db
+        .prepare(
+          `SELECT payload_json FROM kg_edges
+           WHERE (source_entity_id IN (${placeholders}) OR target_entity_id IN (${placeholders}))
+             ${verifiedClause}
+           ORDER BY weight DESC, updated_at DESC
+           LIMIT ?`
+        )
+        .all(...batch, ...batch, Math.max(20, maxEdges - edgeMap.size));
+
+      const nextFrontier = new Set<string>();
+      for (const row of edgeRows) {
+        const edge = JSON.parse(String(row.payload_json)) as KgEdge;
+        if (!edgeMap.has(edge.id)) {
+          edgeMap.set(edge.id, edge);
+          if (!visitedNodes.has(edge.sourceEntityId) && visitedNodes.size < maxNodes) {
+            visitedNodes.add(edge.sourceEntityId);
+            nextFrontier.add(edge.sourceEntityId);
+          }
+          if (!visitedNodes.has(edge.targetEntityId) && visitedNodes.size < maxNodes) {
+            visitedNodes.add(edge.targetEntityId);
+            nextFrontier.add(edge.targetEntityId);
+          }
+        }
+      }
+      frontier = Array.from(nextFrontier);
+    }
+
+    const nodeIds = Array.from(visitedNodes).slice(0, maxNodes);
+    const entities: KgEntity[] = [];
+    const degreeByEntity: Record<string, number> = {};
+    if (nodeIds.length > 0) {
+      const ph = nodeIds.map(() => "?").join(", ");
+      const entRows = this.db
+        .prepare(`SELECT payload_json FROM kg_entities WHERE id IN (${ph})`)
+        .all(...nodeIds);
+      for (const r of entRows) {
+        entities.push(JSON.parse(String(r.payload_json)) as KgEntity);
+      }
+      const degStmt = this.db.prepare(
+        "SELECT COUNT(*) as cnt FROM kg_edges WHERE source_entity_id = ? OR target_entity_id = ?"
+      );
+      for (const id of nodeIds) {
+        degreeByEntity[id] = Number((degStmt.get(id, id) as { cnt?: number })?.cnt ?? 0);
+      }
+    }
+
+    return {
+      entities,
+      edges: Array.from(edgeMap.values()).slice(0, maxEdges),
+      totalEntities,
+      totalEdges,
+      seedEntityIds: Array.from(seedSet),
+      degreeByEntity,
+    };
   }
 
   public async getStats(): Promise<StorageStats> {

@@ -7,6 +7,7 @@ import {
 import {
   checkRateLimit,
   getClientIdentifier,
+  resolveServerOperatorIdentity,
   verifyWorkstationAuthorization,
 } from "@/lib/security/auth";
 
@@ -28,11 +29,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const auth = verifyWorkstationAuthorization(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { error: auth.reason ?? "Authentication required to invoke VANTAGE MCP tools." },
-      { status: 401 }
-    );
+  const identity = resolveServerOperatorIdentity(request, auth);
+  if (!identity.ok) {
+    return NextResponse.json({ error: identity.error }, { status: identity.status });
   }
 
   const rate = checkRateLimit(`mcp:${getClientIdentifier(request)}`, 90, 60_000);
@@ -57,6 +56,8 @@ export async function POST(request: NextRequest) {
     authorized: auth.authorized,
     humanApproved: Boolean(body.humanApproved),
     actor: auth.mode,
+    userId: identity.userId,
+    workspaceId: identity.workspaceId,
   });
 
   const statusCode =

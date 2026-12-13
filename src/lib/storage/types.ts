@@ -56,6 +56,31 @@ export interface VectorSearchHitRecord {
   similarity: number;
 }
 
+export interface EmbeddingCacheExportRecord {
+  modelId: string;
+  contentHash: string;
+  vector: number[];
+}
+
+export interface KgSubgraphQueryOptions {
+  seedEntityIds?: string[];
+  queryTerms?: string[];
+  entityType?: KgEntityType;
+  maxHops?: number;
+  maxNodes?: number;
+  maxEdges?: number;
+  verifiedOnly?: boolean;
+}
+
+export interface KgSubgraphResult {
+  entities: KgEntity[];
+  edges: KgEdge[];
+  totalEntities: number;
+  totalEdges: number;
+  seedEntityIds: string[];
+  degreeByEntity: Record<string, number>;
+}
+
 /**
  * Storage abstraction enabling seamless execution across local SQLite / JSON MVP
  * and production PostgreSQL + pgvector without modifying ingestion or research engines.
@@ -95,6 +120,8 @@ export interface IntelligenceStore {
   upsertChunks(chunks: DocumentChunk[]): Promise<number>;
   getCachedEmbedding(modelId: string, contentHash: string): Promise<number[] | null>;
   setCachedEmbedding(modelId: string, contentHash: string, vector: number[]): Promise<void>;
+  exportEmbeddingCache(limit?: number): Promise<EmbeddingCacheExportRecord[]>;
+  upsertEmbeddingCacheBatch(records: EmbeddingCacheExportRecord[]): Promise<number>;
   searchChunksByVector(
     queryVector: number[],
     options: VectorSearchOptions
@@ -133,6 +160,7 @@ export interface IntelligenceStore {
     onlyConfirmed?: boolean;
     limit?: number;
   }): Promise<AgentMemoryEntry[]>;
+  listAllMemoryEntries(limit?: number): Promise<AgentMemoryEntry[]>;
   upsertMemoryEntry(entry: AgentMemoryEntry): Promise<AgentMemoryEntry>;
   deleteMemoryEntry(id: string, userId: string, workspaceId?: string): Promise<boolean>;
 
@@ -149,6 +177,7 @@ export interface IntelligenceStore {
     limit?: number;
   }): Promise<KgEdge[]>;
   upsertKgEdges(edges: KgEdge[]): Promise<number>;
+  queryKgSubgraph(options: KgSubgraphQueryOptions): Promise<KgSubgraphResult>;
 
   // Diagnostics
   getStats(): Promise<StorageStats>;

@@ -170,9 +170,13 @@ async function verify() {
     console.log(`✓ POST /api/internal/mcp (forbidden SQL tool): Status ${mcpSql.status} (expected 403)`);
     assert.strictEqual(mcpSql.status, 403);
 
-    // Phase 4: Memory isolation & consent auth gate
+    // Phase 4 & 5: Memory auth gate + header-spoofing rejection (single-operator boundary)
     const unauthMem = await fetch(`${BASE_URL}/api/memory`);
     assert.strictEqual(unauthMem.status, 401);
+    const spoofMem = await fetch(`${BASE_URL}/api/memory`, {
+      headers: { ...authHeaders, "x-vantage-user": "spoofed-attacker-id" },
+    });
+    assert.strictEqual(spoofMem.status, 403);
     const createdMem = await fetch(`${BASE_URL}/api/memory`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders },

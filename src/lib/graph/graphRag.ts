@@ -34,15 +34,22 @@ export async function executeGraphRagExpansion(params: {
 }): Promise<GraphRagExpansionResult> {
   const { query, opportunities, signals, store, maxHops = 2 } = params;
 
-  let [entities, edges] = await Promise.all([
-    store.listKgEntities({ limit: 500 }),
-    store.listKgEdges({ limit: 800 }),
-  ]);
+  const queryTerms = query
+    .toLowerCase()
+    .split(/[^a-z0-9_+.-]+/)
+    .filter((t) => t.length >= 2);
+
+  let subgraph = await store.queryKgSubgraph({
+    queryTerms,
+    maxHops,
+    maxNodes: 200,
+    maxEdges: 400,
+  });
 
   // Extract deterministically if the active store/override slice has not yet populated KG tables
   const oppIds = new Set(opportunities.map((o) => o.id));
-  const hasCoveredDocs = edges.some((e) => e.sourceDocId && oppIds.has(e.sourceDocId));
-  if (entities.length === 0 || (opportunities.length > 0 && !hasCoveredDocs)) {
+  const hasCoveredDocs = subgraph.edges.some((e) => e.sourceDocId && oppIds.has(e.sourceDocId));
+  if (subgraph.totalEntities === 0 || (opportunities.length > 0 && !hasCoveredDocs)) {
     const extracted = extractKnowledgeGraphFromRecords(opportunities, signals, []);
     if (extracted.entities.length > 0) {
       await store.upsertKgEntities(extracted.entities);
@@ -50,9 +57,16 @@ export async function executeGraphRagExpansion(params: {
     if (extracted.edges.length > 0) {
       await store.upsertKgEdges(extracted.edges);
     }
-    entities = await store.listKgEntities({ limit: 500 });
-    edges = await store.listKgEdges({ limit: 800 });
+    subgraph = await store.queryKgSubgraph({
+      queryTerms,
+      maxHops,
+      maxNodes: 200,
+      maxEdges: 400,
+    });
   }
+
+  const entities = subgraph.entities;
+  const edges = subgraph.edges;
 
   const linked = linkQueryEntities(query, entities, 6);
   if (linked.length === 0) {
@@ -70,22 +84,38 @@ export async function executeGraphRagExpansion(params: {
     };
   }
 
-  // Compute node degree to down-weight high-fanout hub nodes (e.g. geography:india)
-  const degreeByEntity = new Map<string, number>();
-  for (const e of edges) {
-    degreeByEntity.set(e.sourceEntityId, (degreeByEntity.get(e.sourceEntityId) ?? 0) + 1);
-    degreeByEntity.set(e.targetEntityId, (degreeByEntity.get(e.targetEntityId) ?? 0) + 1);
+  // Re-expand bounded subgraph specifically from top linked entities for multi-hop completeness
+  const focusedSubgraph = await store.queryKgSubgraph({
+    seedEntityIds: linked.map((e) => e.id),
+    maxHops,
+    maxNodes: 200,
+    maxEdges: 400,
+  });
+  const focusedEntities = focusedSubgraph.entities.length > 0 ? focusedSubgraph.entities : entities;
+  const focusedEdges = focusedSubgraph.edges.length > 0 ? focusedSubgraph.edges : edges;
+
+  // Use global incident node degree from SQL/store to down-weight high-fanout hub nodes (e.g. geography:india)
+  const degreeByEntity = new Map<string, number>(
+    Object.entries(focusedSubgraph.degreeByEntity)
+  );
+  for (const e of focusedEdges) {
+    if (!degreeByEntity.has(e.sourceEntityId)) {
+      degreeByEntity.set(e.sourceEntityId, 1);
+    }
+    if (!degreeByEntity.has(e.targetEntityId)) {
+      degreeByEntity.set(e.targetEntityId, 1);
+    }
   }
 
   const paths = traverseBoundedPaths({
     seedEntityIds: linked.map((e) => e.id),
-    entities,
-    edges,
+    entities: focusedEntities,
+    edges: focusedEdges,
     maxHops,
     maxPaths: 14,
   });
 
-  const edgeById = new Map<string, KgEdge>(edges.map((e) => [e.id, e]));
+  const edgeById = new Map<string, KgEdge>(focusedEdges.map((e) => [e.id, e]));
   const oppById = new Map(opportunities.map((o) => [o.id, o]));
   const oppIdByNormalizedTitle = new Map<string, string>(
     opportunities.map((o) => [o.title.toLowerCase(), o.id])

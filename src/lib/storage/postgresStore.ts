@@ -25,7 +25,10 @@ import {
   resolveEmbeddingSpace,
 } from "./pgvector";
 import type {
+  EmbeddingCacheExportRecord,
   IntelligenceStore,
+  KgSubgraphQueryOptions,
+  KgSubgraphResult,
   OpportunityQueryOptions,
   UpsertOpportunityOutcome,
   UpsertSignalOutcome,
@@ -615,6 +618,39 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
     );
   }
 
+  public async exportEmbeddingCache(limit = 5000): Promise<EmbeddingCacheExportRecord[]> {
+    await this.ensureInitialized();
+    const res = await this.pool.query<{
+      model_id: string;
+      content_hash: string;
+      vector_json: unknown;
+    }>("SELECT model_id, content_hash, vector_json FROM embedding_cache LIMIT $1", [limit]);
+    return res.rows.map((r) => ({
+      modelId: String(r.model_id),
+      contentHash: String(r.content_hash),
+      vector: parseJsonPayload<number[]>(r.vector_json),
+    }));
+  }
+
+  public async upsertEmbeddingCacheBatch(records: EmbeddingCacheExportRecord[]): Promise<number> {
+    await this.ensureInitialized();
+    if (records.length === 0) return 0;
+    await this.withTransaction(async (client) => {
+      for (const r of records) {
+        const cacheKey = `${r.modelId}::${r.contentHash}`;
+        await client.query(
+          `INSERT INTO embedding_cache (cache_key, model_id, embedding_dimension, content_hash, vector_json)
+           VALUES ($1, $2, $3, $4, $5::jsonb)
+           ON CONFLICT (cache_key) DO UPDATE SET
+             embedding_dimension = EXCLUDED.embedding_dimension,
+             vector_json = EXCLUDED.vector_json`,
+          [cacheKey, r.modelId, r.vector.length, r.contentHash, JSON.stringify(r.vector)]
+        );
+      }
+    });
+    return records.length;
+  }
+
   public async searchChunksByVector(
     queryVector: number[],
     options: VectorSearchOptions
@@ -736,7 +772,7 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
       `INSERT INTO agent_sessions (session_id, user_id, workspace_id, app_name, mode, updated_at, payload_json)
        VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
        ON CONFLICT (session_id) DO UPDATE SET
-         state = EXCLUDED.payload_json`,
+         mode = EXCLUDED.mode, updated_at = EXCLUDED.updated_at, payload_json = EXCLUDED.payload_json`,
       [
         session.sessionId,
         session.userId,
@@ -746,24 +782,7 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
         session.updatedAt,
         JSON.stringify(session),
       ]
-    ).catch(async () => {
-      // Explicit upsert without unknown column `state`
-      await this.pool.query(
-        `INSERT INTO agent_sessions (session_id, user_id, workspace_id, app_name, mode, updated_at, payload_json)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
-         ON CONFLICT (session_id) DO UPDATE SET
-           mode = EXCLUDED.mode, updated_at = EXCLUDED.updated_at, payload_json = EXCLUDED.payload_json`,
-        [
-          session.sessionId,
-          session.userId,
-          session.workspaceId,
-          session.appName,
-          session.mode,
-          session.updatedAt,
-          JSON.stringify(session),
-        ]
-      );
-    });
+    );
   }
 
   public async getAgentSession(
@@ -881,8 +900,17 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
     }
     params.push(options.limit ?? 50);
     const res = await this.pool.query<{ payload_json: unknown }>(
-      `SELECT payload_json FROM agent_memory WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT $${params.length}`,
+      `SELECT payload_json FROM agent_memory ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT $${params.length}`,
       params
+    );
+    return res.rows.map((r) => parseJsonPayload<AgentMemoryEntry>(r.payload_json));
+  }
+
+  public async listAllMemoryEntries(limit = 5000): Promise<AgentMemoryEntry[]> {
+    await this.ensureInitialized();
+    const res = await this.pool.query<{ payload_json: unknown }>(
+      "SELECT payload_json FROM agent_memory ORDER BY updated_at DESC LIMIT $1",
+      [limit]
     );
     return res.rows.map((r) => parseJsonPayload<AgentMemoryEntry>(r.payload_json));
   }
@@ -1042,6 +1070,123 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
       }
     });
     return edges.length;
+  }
+
+  public async queryKgSubgraph(options: KgSubgraphQueryOptions): Promise<KgSubgraphResult> {
+    await this.ensureInitialized();
+    const maxHops = Math.min(3, Math.max(1, options.maxHops ?? 2));
+    const maxNodes = Math.max(10, options.maxNodes ?? 150);
+    const maxEdges = Math.max(10, options.maxEdges ?? 250);
+
+    const [entCountRes, edgeCountRes] = await Promise.all([
+      this.pool.query<{ cnt: string }>("SELECT COUNT(*) AS cnt FROM kg_entities"),
+      this.pool.query<{ cnt: string }>("SELECT COUNT(*) AS cnt FROM kg_edges"),
+    ]);
+    const totalEntities = Number(entCountRes.rows[0]?.cnt ?? 0);
+    const totalEdges = Number(edgeCountRes.rows[0]?.cnt ?? 0);
+
+    let seedIds: string[] = [...(options.seedEntityIds ?? [])];
+    const terms = (options.queryTerms ?? [])
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 2);
+
+    if (seedIds.length === 0) {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (options.entityType) {
+        params.push(options.entityType);
+        clauses.push(`entity_type = $${params.length}`);
+      }
+      if (terms.length > 0) {
+        const termOrs: string[] = [];
+        for (const t of terms.slice(0, 8)) {
+          params.push(`%${t}%`);
+          const p = `$${params.length}`;
+          termOrs.push(`(LOWER(name) LIKE ${p} OR LOWER(normalized_key) LIKE ${p} OR LOWER(payload_json::text) LIKE ${p})`);
+        }
+        clauses.push(`(${termOrs.join(" OR ")})`);
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      params.push(terms.length > 0 ? 24 : 8);
+      const seedRes = await this.pool.query<{ id: string }>(
+        `SELECT id FROM kg_entities ${whereSql} ORDER BY updated_at DESC LIMIT $${params.length}`,
+        params
+      );
+      seedIds = seedRes.rows.map((r) => String(r.id));
+    }
+
+    if (seedIds.length === 0) {
+      return {
+        entities: [],
+        edges: [],
+        totalEntities,
+        totalEdges,
+        seedEntityIds: [],
+        degreeByEntity: {},
+      };
+    }
+
+    // Indexed Postgres WITH RECURSIVE bounded traversal (eliminates arbitrary global table truncation)
+    const verifiedFilter = options.verifiedOnly ? "AND e.verification_status = 'verified_evidence'" : "";
+    const cteRes = await this.pool.query<{ edge_payload: unknown }>(
+      `WITH RECURSIVE graph_hop AS (
+         SELECT unnest($1::text[]) AS entity_id, 0 AS depth
+         UNION
+         SELECT
+           CASE WHEN e.source_entity_id = gh.entity_id THEN e.target_entity_id ELSE e.source_entity_id END AS entity_id,
+           gh.depth + 1
+         FROM graph_hop gh
+         JOIN kg_edges e
+           ON (e.source_entity_id = gh.entity_id OR e.target_entity_id = gh.entity_id)
+         WHERE gh.depth < $2 ${verifiedFilter}
+       ),
+       sub_edges AS (
+         SELECT DISTINCT ON (e.id) e.payload_json AS edge_payload, e.weight, e.updated_at
+         FROM kg_edges e
+         WHERE (e.source_entity_id IN (SELECT entity_id FROM graph_hop)
+            OR e.target_entity_id IN (SELECT entity_id FROM graph_hop))
+           ${verifiedFilter}
+         ORDER BY e.id, e.weight DESC
+       )
+       SELECT edge_payload FROM sub_edges ORDER BY weight DESC, updated_at DESC LIMIT $3`,
+      [seedIds, maxHops, maxEdges]
+    );
+
+    const edges = cteRes.rows.map((r) => parseJsonPayload<KgEdge>(r.edge_payload));
+    const nodeIdSet = new Set<string>(seedIds);
+    for (const edge of edges) {
+      if (nodeIdSet.size < maxNodes) nodeIdSet.add(edge.sourceEntityId);
+      if (nodeIdSet.size < maxNodes) nodeIdSet.add(edge.targetEntityId);
+    }
+    const nodeIds = Array.from(nodeIdSet).slice(0, maxNodes);
+
+    const entRes = await this.pool.query<{ payload_json: unknown }>(
+      "SELECT payload_json FROM kg_entities WHERE id = ANY($1::text[])",
+      [nodeIds]
+    );
+    const entities = entRes.rows.map((r) => parseJsonPayload<KgEntity>(r.payload_json));
+
+    const degRes = await this.pool.query<{ id: string; deg: string }>(
+      `SELECT id, COUNT(*) AS deg FROM (
+         SELECT source_entity_id AS id FROM kg_edges WHERE source_entity_id = ANY($1::text[])
+         UNION ALL
+         SELECT target_entity_id AS id FROM kg_edges WHERE target_entity_id = ANY($1::text[])
+       ) d GROUP BY id`,
+      [nodeIds]
+    );
+    const degreeByEntity: Record<string, number> = {};
+    for (const row of degRes.rows) {
+      degreeByEntity[String(row.id)] = Number(row.deg);
+    }
+
+    return {
+      entities,
+      edges,
+      totalEntities,
+      totalEdges,
+      seedEntityIds: seedIds,
+      degreeByEntity,
+    };
   }
 
   public async getStats(): Promise<StorageStats> {

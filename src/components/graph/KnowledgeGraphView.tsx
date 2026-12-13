@@ -36,6 +36,7 @@ export function KnowledgeGraphView({
 }) {
   const [query, setQuery] = useState("");
   const [entityType, setEntityType] = useState<string>("All");
+  const [viewMode, setViewMode] = useState<"paths" | "table">("paths");
   const [selectedEntity, setSelectedEntity] = useState<KgEntity | null>(null);
   const [data, setData] = useState<GraphApiResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -235,13 +236,66 @@ export function KnowledgeGraphView({
                 )}
               </div>
 
-              {/* Multi-Hop Relationship Paths */}
+              {/* Multi-Hop Relationship Paths OR Accessible Screen-Reader Relationship Matrix */}
               <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                  Connected Relationship Paths ({data?.paths.length ?? 0})
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                    Connected Relationship Paths ({data?.paths.length ?? 0})
+                  </div>
+                  <div className="inline-flex rounded-lg bg-[#080c13] border border-slate-800 p-0.5 text-[11px]" role="group" aria-label="Graph view mode">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("paths")}
+                      aria-pressed={viewMode === "paths"}
+                      className={`px-2 py-1 rounded ${
+                        viewMode === "paths" ? "bg-cyan-500/20 text-cyan-300 font-semibold" : "text-slate-300"
+                      }`}
+                    >
+                      Paths View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("table")}
+                      aria-pressed={viewMode === "table"}
+                      className={`px-2 py-1 rounded ${
+                        viewMode === "table" ? "bg-cyan-500/20 text-cyan-300 font-semibold" : "text-slate-300"
+                      }`}
+                    >
+                      Accessible Table
+                    </button>
+                  </div>
                 </div>
                 {(data?.paths ?? []).length === 0 ? (
                   <p className="text-xs text-slate-400">No multi-hop edges recorded for this node yet.</p>
+                ) : viewMode === "table" ? (
+                  <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#080c13]">
+                    <table
+                      role="table"
+                      aria-label={`Relationships for ${selectedEntity.name}`}
+                      className="w-full text-left border-collapse text-xs"
+                    >
+                      <thead>
+                        <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-300 bg-[#0b1019]">
+                          <th scope="col" className="px-3 py-2">Source</th>
+                          <th scope="col" className="px-3 py-2">Relation</th>
+                          <th scope="col" className="px-3 py-2">Target</th>
+                          <th scope="col" className="px-3 py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {(data?.paths ?? []).flat().map((step, tIdx) => (
+                          <tr key={`${step.edgeId}-${tIdx}`} className="hover:bg-slate-900/50">
+                            <td className="px-3 py-2 font-medium text-white">{step.fromName}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-indigo-300">{step.relationType}</td>
+                            <td className="px-3 py-2 font-medium text-cyan-300">{step.toName}</td>
+                            <td className="px-3 py-2">
+                              {step.verificationStatus === "verified_evidence" ? "Verified" : "Hypothesis"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
                   (data?.paths ?? []).map((path, idx) => (
                     <div key={idx} className="p-3 rounded-lg bg-[#080c13] border border-slate-800 space-y-2">

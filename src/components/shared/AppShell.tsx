@@ -21,6 +21,7 @@ import {
   Lock,
   Unlock,
   Network,
+  Bell,
 } from "lucide-react";
 
 export type NavTab =
@@ -51,6 +52,8 @@ interface AppShellProps {
   authRequired?: boolean;
   isAuthenticated?: boolean;
   onOpenAuthModal?: () => void;
+  unreadNotificationsCount?: number;
+  onOpenNotifications?: () => void;
   children: React.ReactNode;
 }
 
@@ -70,6 +73,8 @@ export function AppShell({
   authRequired = false,
   isAuthenticated = true,
   onOpenAuthModal,
+  unreadNotificationsCount = 0,
+  onOpenNotifications,
   children,
 }: AppShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -230,6 +235,24 @@ export function AppShell({
             </button>
           )}
 
+          {/* Proactive Briefing & Notification Centre Bell */}
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              aria-label={`Open proactive intelligence notifications (${unreadNotificationsCount} unread)`}
+              className="relative p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg bg-[#0c1017] border border-slate-800 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-cyan-400"
+            >
+              <Bell className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden lg:inline text-[11px] font-semibold">Alerts</span>
+              {unreadNotificationsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500 text-black font-bold text-[10px] leading-tight">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* User Profile Pill */}
           <button
             onClick={() => onSelectTab("profile")}
@@ -253,7 +276,7 @@ export function AppShell({
             sidebarCollapsed ? "w-16" : "w-64"
           }`}
         >
-          <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+          <nav aria-label="Primary sections" className="p-3 space-y-1 flex-1 overflow-y-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = currentTab === item.id;
@@ -261,11 +284,12 @@ export function AppShell({
                 <button
                   key={item.id}
                   onClick={() => onSelectTab(item.id)}
+                  aria-current={isActive ? "page" : undefined}
                   title={sidebarCollapsed ? item.label : undefined}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-cyan-400 ${
                     isActive
                       ? "bg-cyan-500/10 text-cyan-300 font-semibold border border-cyan-500/30 shadow-sm shadow-cyan-950/20"
-                      : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                      : "text-slate-300 hover:text-white hover:bg-slate-800/50"
                   }`}
                 >
                   <Icon className={`w-4 h-4 shrink-0 ${isActive ? "text-cyan-400" : "text-slate-400"}`} />
@@ -284,8 +308,8 @@ export function AppShell({
 
           <div className="p-3 border-t border-slate-800/80 flex items-center justify-between">
             {!sidebarCollapsed && (
-              <div className="text-[10px] text-slate-500 font-mono">
-                VANTAGE v2.0 • Phase 1
+              <div className="text-[10px] text-slate-400 font-mono">
+                VANTAGE v2.0 • Phase 5
               </div>
             )}
             <button
@@ -349,7 +373,7 @@ export function AppShell({
         )}
 
         {/* Main Content Area */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full focus:outline-none">
           {children}
         </main>
       </div>

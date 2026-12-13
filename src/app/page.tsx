@@ -29,6 +29,7 @@ import { ProfileSettingsView } from "@/components/profile/ProfileSettingsView";
 import { OpportunityDetailModal } from "@/components/opportunities/OpportunityDetailModal";
 import { ResearchModal } from "@/components/research/ResearchModal";
 import { KnowledgeGraphView } from "@/components/graph/KnowledgeGraphView";
+import { NotificationCentreModal } from "@/components/notifications/NotificationCentreModal";
 
 const STORAGE_KEY_PROFILE = "vantage_user_profile_v1";
 
@@ -66,6 +67,8 @@ export default function VantageApp() {
 
   const [selectedOpportunity, setSelectedOpportunity] = useState<Opportunity | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [authRequired, setAuthRequired] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -121,6 +124,16 @@ export default function VantageApp() {
         if (savedRes.ok) {
           const savedData = (await savedRes.json()) as { myOpportunities: UserOpportunityRecord[] };
           setSavedRecords(savedData.myOpportunities ?? []);
+        }
+        const schedRes = await fetch("/api/scheduler");
+        if (schedRes.ok) {
+          const schedData = (await schedRes.json()) as {
+            briefing?: { notifications?: Array<{ read?: boolean; dismissed?: boolean }> };
+          };
+          const unread = (schedData.briefing?.notifications ?? []).filter(
+            (n) => !n.read && !n.dismissed
+          ).length;
+          setUnreadNotificationsCount(unread);
         }
       } catch (err) {
         setErrorMessage(
@@ -211,7 +224,7 @@ export default function VantageApp() {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ profile: updated }),
-    }).catch(() => {});
+    }).catch(() => { });
     await fetchIntelligenceData(updated, dataMode);
   };
 
@@ -252,15 +265,15 @@ export default function VantageApp() {
             ...updates,
             experiments: updates.newExperiment
               ? [
-                  ...r.experiments,
-                  {
-                    id: `exp-${Date.now()}`,
-                    date: updates.newExperiment.date ?? new Date().toISOString().split("T")[0],
-                    hypothesis: updates.newExperiment.hypothesis,
-                    result: updates.newExperiment.result,
-                    learning: updates.newExperiment.learning,
-                  },
-                ]
+                ...r.experiments,
+                {
+                  id: `exp-${Date.now()}`,
+                  date: updates.newExperiment.date ?? new Date().toISOString().split("T")[0],
+                  hypothesis: updates.newExperiment.hypothesis,
+                  result: updates.newExperiment.result,
+                  learning: updates.newExperiment.learning,
+                },
+              ]
               : r.experiments,
             updatedAt: new Date().toISOString(),
           };
@@ -273,7 +286,7 @@ export default function VantageApp() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   const savedOpportunityIds = savedRecords.map((r) => r.opportunityId);
@@ -319,6 +332,8 @@ export default function VantageApp() {
       authRequired={authRequired}
       isAuthenticated={isAuthenticated}
       onOpenAuthModal={() => setIsAuthModalOpen(true)}
+      unreadNotificationsCount={unreadNotificationsCount}
+      onOpenNotifications={() => setIsNotificationsOpen(true)}
     >
       {currentTab === "overview" && (
         <OverviewView
@@ -433,6 +448,11 @@ export default function VantageApp() {
       )}
 
       <ResearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      <NotificationCentreModal
+        isOpen={isNotificationsOpen}
+        onClose={() => setIsNotificationsOpen(false)}
+        onBriefingUpdated={setUnreadNotificationsCount}
+      />
 
       {isAuthModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">

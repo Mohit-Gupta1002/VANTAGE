@@ -148,6 +148,12 @@ export function resetAiBudgetForTests(): void {
   activeReservations.clear();
 }
 
+export async function resetAiBudgetAsyncForTests(): Promise<void> {
+  resetAiBudgetForTests();
+  const cache = getVantageCache();
+  await cache.invalidatePrefix("vantage:budget:");
+}
+
 export function getAiBudgetStatus(): {
   day: string;
   spentUsd: number;

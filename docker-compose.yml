@@ -40,6 +40,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
     mem_limit: 256m
     cpus: 0.5
     healthcheck:

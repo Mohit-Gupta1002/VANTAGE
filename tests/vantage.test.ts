@@ -38,7 +38,9 @@ import {
   checkAiExecutionBudget,
   reconcileAiExecutionBudget,
   recordAiSpend,
+  recordAiSpendAsync,
   reserveAiExecutionBudget,
+  resetAiBudgetAsyncForTests,
   resetAiBudgetForTests,
 } from "../src/lib/security/budget";
 import { GET as memoryGet } from "../src/app/api/memory/route";
@@ -815,7 +817,7 @@ test("Phase 2 Remediation: citation reference validity separated from claim-evid
     globalThis.fetch = origFetch;
     if (origKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = origKey;
-    resetAiBudgetForTests();
+    await resetAiBudgetAsyncForTests();
   }
 });
 
@@ -1080,7 +1082,7 @@ test("Phase 3 Server-Side Security Enforcement: auth boundaries, arg-spoof block
   const origKey = process.env.GEMINI_API_KEY;
   process.env.VANTAGE_ADMIN_TOKEN = "strict-server-token-123";
   process.env.GEMINI_API_KEY = "mock-gemini-key-test";
-  resetAiBudgetForTests();
+  await resetAiBudgetAsyncForTests();
 
   try {
     // 2. Unauthenticated POST /api/internal/mcp -> 401
@@ -1106,7 +1108,7 @@ test("Phase 3 Server-Side Security Enforcement: auth boundaries, arg-spoof block
     assert.equal(unauthAgentSaveRes.status, 401);
 
     // 4. Exhaust server AI budget -> POST /api/research requireLiveModel returns 429; /api/agents/research disables live LLM
-    recordAiSpend(5.0);
+    await recordAiSpendAsync(5.0);
     const budgetResearchReq = new NextRequest("http://127.0.0.1:3000/api/research", {
       method: "POST",
       headers: {
@@ -1142,7 +1144,7 @@ test("Phase 3 Server-Side Security Enforcement: auth boundaries, arg-spoof block
     else process.env.VANTAGE_ADMIN_TOKEN = origAdmin;
     if (origKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = origKey;
-    resetAiBudgetForTests();
+    await resetAiBudgetAsyncForTests();
   }
 });
 
@@ -1780,7 +1782,7 @@ test("Phase 5 Audit Remediation: header spoof 403 block, atomic concurrent budge
   }
 
   // B.2: Atomic concurrent budget reservation prevents TOCTOU race and reconciles refunds cleanly
-  resetAiBudgetForTests();
+  await resetAiBudgetAsyncForTests();
   const cfg = { maxRequestsPerHour: 2, maxDailyUsd: 0.05, maxInputChars: 16_000 };
   const reservations = await Promise.all([
     reserveAiExecutionBudget(0.03, cfg),
@@ -1794,7 +1796,7 @@ test("Phase 5 Audit Remediation: header spoof 403 block, atomic concurrent budge
   const nextReserve = await reserveAiExecutionBudget(0.03, cfg);
   assert.equal(nextReserve.allowed, true); // $0.01 + $0.03 = $0.04 <= $0.05 AND reqs=2 <= 2!
   await reconcileAiExecutionBudget(nextReserve.reservationId, 0.01);
-  resetAiBudgetForTests();
+  await resetAiBudgetAsyncForTests();
 
   // B.4: Indexed query-specific subgraph retrieval must find target entities even with >500 unrelated entities
   const sqlite = new SqliteIntelligenceStore(":memory:");

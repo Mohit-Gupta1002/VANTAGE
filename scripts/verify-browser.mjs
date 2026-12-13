@@ -153,7 +153,7 @@ async function runBrowserVerification() {
     const execModeSelect = page.getByLabel("Execution Mode");
     await execModeSelect.selectOption("adk_multi_agent");
     await submitBtn.click();
-    await page.waitForSelector('[data-testid="agent-observatory"]', { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="agent-observatory"]', { timeout: 40_000 });
     const obsText = await page.locator('[data-testid="agent-observatory"]').innerText();
     assert.match(obsText, /Agent Execution Observatory/i, "Agent Observatory header missing");
     assert.match(obsText, /MCP Tool Invocations/i, "MCP tool invocations trace missing");

@@ -313,6 +313,9 @@ export async function executeResearchQuery(
       if (qEmb.fallbackDisclosure) disclosures.add(qEmb.fallbackDisclosure);
 
       const queryVector = qEmb.vectors[0] ?? [];
+      const effectiveVectorMinSim =
+        params.minVectorSimilarity ??
+        (qEmb.providerKind === "gemini" ? 0.60 : minVectorSimilarity);
       const usePgVectorSql =
         store.backend === "postgres" &&
         !params.opportunitiesOverride &&
@@ -330,7 +333,7 @@ export async function executeResearchQuery(
             category: filter.category,
             geography: filter.geography,
             limit: candidatePoolSize,
-            minSimilarity: minVectorSimilarity,
+            minSimilarity: effectiveVectorMinSim,
           })
         ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
         : searchVectorChunks(
@@ -339,7 +342,7 @@ export async function executeResearchQuery(
           filter,
           "opportunity",
           candidatePoolSize,
-          minVectorSimilarity,
+          effectiveVectorMinSim,
           qEmb.modelId
         );
 
@@ -354,7 +357,7 @@ export async function executeResearchQuery(
             category: filter.category,
             geography: filter.geography,
             limit: candidatePoolSize,
-            minSimilarity: minVectorSimilarity,
+            minSimilarity: effectiveVectorMinSim,
           })
         ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
         : searchVectorChunks(
@@ -363,7 +366,7 @@ export async function executeResearchQuery(
           filter,
           "signal",
           candidatePoolSize,
-          minVectorSimilarity,
+          effectiveVectorMinSim,
           qEmb.modelId
         );
 

@@ -149,11 +149,14 @@ export function buildProactiveBriefing(params: {
 
   const changedEligibility = params.recentEligibilityDiffs ?? [];
 
-  // 6. Synthesize In-App Notification feed preserving existing read/dismissed flags
+  // 6. Synthesize In-App Notification feed preserving existing read/dismissed flags and enforcing unique IDs
   const priorStateById = new Map((params.existingNotifications ?? []).map((n) => [n.id, n]));
+  const seenNotifIds = new Set<string>();
   const notifications: InAppNotification[] = [];
 
   const pushNotif = (draft: Omit<InAppNotification, "read" | "dismissed">) => {
+    if (seenNotifIds.has(draft.id)) return;
+    seenNotifIds.add(draft.id);
     const prev = priorStateById.get(draft.id);
     if (prev?.dismissed) return;
     notifications.push({

@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const BASE_URL = process.env.VANTAGE_BASE_URL || "http://localhost:3000";
 const ADMIN_TOKEN = process.env.VANTAGE_ADMIN_TOKEN || process.env.VANTAGE_INGEST_TOKEN || "";
+const CAPTURE_SCREENSHOTS = process.env.VANTAGE_CAPTURE_SCREENSHOTS === "true";
+
+async function maybeShot(page, name) {
+  if (!CAPTURE_SCREENSHOTS) return;
+  const dir = path.join(process.cwd(), "docs", "screenshots");
+  fs.mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: false });
+}
 
 async function launchBrowser() {
   try {
@@ -62,6 +72,7 @@ async function runBrowserVerification() {
 
     await page.getByRole("button", { name: /^(LIVE|CACHED)$/ }).click();
     await page.waitForSelector("text=Active Opportunities", { timeout: 10_000 });
+    await maybeShot(page, "vantage-overview");
     console.log("✓ LIVE mode toggle restores live ingested opportunities");
 
     // 3. Test Discover Opportunities + Filter + Dossier Explanation Panel
@@ -146,16 +157,52 @@ async function runBrowserVerification() {
     const obsText = await page.locator('[data-testid="agent-observatory"]').innerText();
     assert.match(obsText, /Agent Execution Observatory/i, "Agent Observatory header missing");
     assert.match(obsText, /MCP Tool Invocations/i, "MCP tool invocations trace missing");
+    await maybeShot(page, "vantage-research-observatory");
     console.log("✓ Browser Agent Execution Observatory (adk_multi_agent + MCP trace) verified");
     await execModeSelect.selectOption("deterministic_rag");
 
     // Close Research Modal via close button
     await page.locator("div.fixed.inset-0 button").first().click();
 
-    // 6b. Verify Phase 4 Knowledge Graph Explorer & Profile Agent Memory UI
+    // 6b. Verify Phase 4 Knowledge Graph Explorer & Accessible Relationship Table
     await page.getByRole("button", { name: "Knowledge Graph" }).click();
     await page.waitForSelector('[data-testid="knowledge-graph-explorer"]', { timeout: 10_000 });
-    console.log("✓ Knowledge Graph Explorer view verified");
+    await maybeShot(page, "vantage-knowledge-graph");
+    await page.getByRole("button", { name: "Accessible Table" }).click();
+    await page.waitForSelector('table[role="table"]', { timeout: 5_000 });
+    await page.getByRole("button", { name: "Paths View" }).click();
+    console.log("✓ Knowledge Graph Explorer & Accessible Relationship Table verified");
+
+    // 6c. Verify Phase 5 Proactive Notification Centre, Monitoring Schedule & Telemetry Modal
+    await page.locator('button[aria-label*="Open proactive intelligence notifications"]').click();
+    await page.waitForSelector('[data-testid="notification-centre-modal"]', { timeout: 5_000 });
+    await maybeShot(page, "vantage-proactive-alerts");
+    await page.getByRole("tab", { name: "Monitoring Schedule" }).click();
+    await page.waitForSelector("text=Autonomous Background Scheduler", { timeout: 5_000 });
+    await page.getByRole("tab", { name: "Telemetry & Hybrid Router" }).click();
+    await page.waitForSelector("text=Hybrid Edge-Cloud Model Router", { timeout: 5_000 });
+    await page.getByRole("button", { name: "Close proactive briefing modal" }).click();
+    console.log("✓ Proactive Notification Centre, Monitoring Schedule & Telemetry modal verified");
+
+    // 6d. WCAG 2.2 AA structural accessibility audit (skip link, main landmark, button accessible names)
+    const a11yAudit = await page.evaluate(() => {
+      const skip = document.querySelector('a[href="#main-content"]');
+      const mainEl = document.querySelector('main#main-content');
+      const unlabeledButtons = Array.from(document.querySelectorAll("button")).filter((b) => {
+        const text = (b.textContent || "").trim();
+        const aria = (b.getAttribute("aria-label") || b.getAttribute("title") || "").trim();
+        return text.length === 0 && aria.length === 0;
+      });
+      return {
+        hasSkipLink: Boolean(skip),
+        hasMainLandmark: Boolean(mainEl),
+        unlabeledButtonsCount: unlabeledButtons.length,
+      };
+    });
+    assert.equal(a11yAudit.hasSkipLink, true, "Skip to main content link missing");
+    assert.equal(a11yAudit.hasMainLandmark, true, "Main landmark #main-content missing");
+    assert.equal(a11yAudit.unlabeledButtonsCount, 0, "Unlabeled interactive buttons found");
+    console.log("✓ WCAG 2.2 AA structural landmarks & accessible control names verified");
 
     await page.getByRole("button", { name: "Profile & Settings" }).click();
     await page.waitForSelector('[data-testid="agent-memory-panel"]', { timeout: 10_000 });

@@ -46,6 +46,23 @@ import { executeVantageMcpTool } from "../src/lib/mcp/tools";
 import { executeAgenticResearch } from "../src/lib/agents/orchestrator";
 import { runPhase3AgentComparison } from "../src/lib/evaluation/phase3Eval";
 import { runPhase4Evaluation } from "../src/lib/evaluation/phase4Eval";
+import { runPhase5FinalEvaluation } from "../src/lib/evaluation/phase5Eval";
+import { selectHybridModelRoute } from "../src/lib/models/hybridRouter";
+import { probeBrowserGeminiNano } from "../src/lib/models/browserNano";
+import {
+  formatPrometheusMetrics,
+  getTelemetrySnapshot,
+  resetTelemetryForTests,
+  traceSpan,
+} from "../src/lib/observability/telemetry";
+import {
+  resetSchedulerStateForTests,
+  runScheduledMonitoringTick,
+  updateMonitoringConfig,
+  updateNotificationState,
+} from "../src/lib/scheduler/worker";
+import { GET as healthGet } from "../src/app/api/health/route";
+import { GET as metricsGet } from "../src/app/api/metrics/route";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { NextRequest } from "next/server";
@@ -1882,6 +1899,150 @@ test("Phase 5 Audit Remediation: header spoof 403 block, atomic concurrent budge
 
   await sqlite.close();
   await targetSqlite.close();
+});
+
+test("Phase 5 Production Intelligence: autonomous scheduler locks, proactive briefings, hybrid routing, observability & 6-way evaluation", async () => {
+  // 1. Scheduler lock, disable switch & eligibility diff notifications
+  resetSchedulerStateForTests();
+  const cache = new VantageCacheService("memory_fallback");
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+
+  await updateMonitoringConfig({ enabled: false }, cache);
+  const disabledRun = await runScheduledMonitoringTick({ trigger: "cron_worker", store: sqlite, cache });
+  assert.equal(disabledRun.run.status, "skipped_disabled");
+
+  await updateMonitoringConfig({ enabled: true }, cache);
+  assert.equal(await cache.acquireLock("vantage:p5:lock:ingestion_worker", "worker-1", 60), true);
+  const lockedRun = await runScheduledMonitoringTick({ trigger: "cron_worker", store: sqlite, cache });
+  assert.equal(lockedRun.run.status, "skipped_locked");
+  await cache.releaseLock("vantage:p5:lock:ingestion_worker", "worker-1");
+
+  const deadlineSoon = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+  const firstOpp = normalizeOpportunity(
+    {
+      sourceId: "devpost",
+      sourceName: "Devpost",
+      externalId: "p5-sched-1",
+      title: "AI Engineering Internship & Fellowship Challenge",
+      description: "Live Bengaluru & global AI hackathon fellowship.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence"],
+      tags: ["AI Internship", "Fellowship", "Bengaluru"],
+      organization: "Devpost",
+      originalSourceUrl: "https://devpost.com/p5-sched-1",
+      publishedAt: "2026-12-01",
+      deadline: deadlineSoon,
+      geography: "Bengaluru, India",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Open to university students"],
+      evidenceExcerpts: ["Live official hackathon & fellowship notice."],
+      qualityTier: "verified_aggregator",
+      authorityNote: "Verified",
+    },
+    NOW
+  )!;
+  const updatedOpp = { ...firstOpp, eligibilityCriteria: ["Open to undergrad & graduate researchers"] };
+  let callNum = 0;
+  const tick1 = await runScheduledMonitoringTick({
+    trigger: "cron_worker",
+    forceRun: true,
+    store: sqlite,
+    cache,
+    ingestFn: async (opts) => {
+      callNum++;
+      await (opts?.store ?? sqlite).upsertOpportunities([callNum === 1 ? firstOpp : updatedOpp]);
+      return {
+        runId: `mock-run-${callNum}`,
+        triggeredBy: "auto",
+        startedAt: NOW,
+        completedAt: NOW,
+        durationMs: 5,
+        sourcesAttempted: 1,
+        sourcesSucceeded: 1,
+        sourcesFailed: 0,
+        totalFetched: 1,
+        newOpportunities: 1,
+        updatedOpportunities: 0,
+        newSignals: 0,
+        duplicatesSkipped: 0,
+        expiredMarked: 0,
+        newlyIndexedChunks: 0,
+        sourceResults: [],
+      };
+    },
+  });
+  assert.equal(tick1.run.status, "succeeded");
+  const tick2 = await runScheduledMonitoringTick({
+    trigger: "cron_worker",
+    forceRun: true,
+    store: sqlite,
+    cache,
+    ingestFn: async (opts) => {
+      callNum++;
+      await (opts?.store ?? sqlite).upsertOpportunities([updatedOpp]);
+      return {
+        runId: `mock-run-${callNum}`,
+        triggeredBy: "auto",
+        startedAt: NOW,
+        completedAt: NOW,
+        durationMs: 5,
+        sourcesAttempted: 1,
+        sourcesSucceeded: 1,
+        sourcesFailed: 0,
+        totalFetched: 1,
+        newOpportunities: 0,
+        updatedOpportunities: 1,
+        newSignals: 0,
+        duplicatesSkipped: 0,
+        expiredMarked: 0,
+        newlyIndexedChunks: 0,
+        sourceResults: [],
+      };
+    },
+  });
+  assert.equal(tick2.run.changedEligibilityCount, 1);
+  assert.ok(tick2.briefing.notifications.some((n) => n.category === "changed_eligibility"));
+  assert.ok(tick2.briefing.notifications.some((n) => n.category === "approaching_deadline"));
+  const sampleNotifId = tick2.briefing.notifications[0].id;
+  await updateNotificationState(sampleNotifId, { read: true }, cache);
+
+  // 2. Hybrid Edge-Cloud Router & honest non-Nano probe on Node server
+  const nanoProbe = await probeBrowserGeminiNano();
+  assert.equal(nanoProbe.supported, false);
+  const localRoute = selectHybridModelRoute({ taskType: "local_classification" });
+  assert.equal(localRoute.selectedBackend, "deterministic_local");
+  assert.equal(localRoute.estimatedCostUsd, 0);
+  const privacyRoute = selectHybridModelRoute({
+    taskType: "cloud_synthesis",
+    privacySensitive: true,
+    callerAuthorized: true,
+  });
+  assert.equal(privacyRoute.privacyPreservedLocal, true);
+  assert.equal(privacyRoute.selectedBackend, "deterministic_local");
+
+  // 3. OpenTelemetry spans, Prometheus format, /api/health & /api/metrics
+  resetTelemetryForTests();
+  const spanResult = await traceSpan("test.op", { scope: "phase5" }, async () => 42);
+  assert.equal(spanResult, 42);
+  const snap = getTelemetrySnapshot(sqlite);
+  assert.equal(snap.recentSpans[0].name, "test.op");
+  const prom = formatPrometheusMetrics(snap);
+  assert.ok(prom.includes("vantage_uptime_seconds"));
+
+  const healthRes = await healthGet();
+  assert.equal(healthRes.status, 200);
+  const metricsRes = await metricsGet(new NextRequest("http://127.0.0.1:3000/api/metrics"));
+  assert.equal(metricsRes.status, 200);
+
+  // 4. Final 6-Way Phase 5 Evaluation sanity check
+  const p5 = await runPhase5FinalEvaluation();
+  assert.equal(p5.sixWayComparison.length, 6);
+  assert.equal(p5.schedulerAndProactiveBriefing.disabledRespectsStopFlag, true);
+  assert.equal(p5.schedulerAndProactiveBriefing.distributedLockPreventsOverlap, true);
+  assert.equal(p5.schedulerAndProactiveBriefing.eligibilityDiffDetected, true);
+  assert.equal(p5.hybridRoutingAndObservability.privacySensitiveBlockedFromCloud, true);
+
+  await sqlite.close();
 });
 
 after(async () => {

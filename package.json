@@ -13,6 +13,8 @@
     "test:eval": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs",
     "test:eval:phase3": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase3",
     "test:eval:phase4": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase4",
+    "test:eval:phase5": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase5",
+    "worker:once": "node --import ./scripts/ts-node-register.mjs scripts/worker.mjs --once --force",
     "db:migrate:pg": "node --import ./scripts/ts-node-register.mjs scripts/migrate-pg.mjs",
     "mcp:server": "node --import ./scripts/ts-node-register.mjs scripts/mcp-server.mjs",
     "verify:api": "node scripts/verify-api.mjs",

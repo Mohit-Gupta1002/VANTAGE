@@ -315,6 +315,7 @@ export async function runScheduledMonitoringTick(options?: {
     const diffs = detectEligibilityChanges(beforeOpps, afterOpps, new Date().toISOString());
     if (diffs.length > 0) {
       state.recentEligibilityDiffs = [...diffs, ...state.recentEligibilityDiffs].slice(0, 30);
+      await saveSchedulerState(state, cache);
     }
 
     const { briefing } = await getProactiveIntelligenceBriefing(store, cache, newlyDiscoveredIds);

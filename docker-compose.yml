@@ -84,6 +84,42 @@ services:
       vantage-adk:
         condition: service_healthy
 
+  vantage-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs"]
+    environment:
+      NODE_ENV: production
+      VANTAGE_STORAGE_BACKEND: postgres
+      VANTAGE_DB_PATH: /app/data/vantage.db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-vantage}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-vantage}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
+      VANTAGE_SCHEDULER_ENABLED: ${VANTAGE_SCHEDULER_ENABLED:-false}
+      VANTAGE_SCHEDULER_INTERVAL_MINUTES: ${VANTAGE_SCHEDULER_INTERVAL_MINUTES:-360}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - vantage_data:/app/data
+    networks:
+      - vantage-internal
+      - vantage-egress
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
   vantage-adk:
     build:
       context: .

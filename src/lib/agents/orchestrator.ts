@@ -561,6 +561,9 @@ export async function executeAgenticResearch(
     if (saveRes.status === "blocked_approval") {
       approvalRequired = true;
       approvalPrompt = `Approval required before saving '${opts.requestSaveId}' to your Action Tracker.`;
+    } else if (saveRes.status === "blocked_unauthorized") {
+      guardrailsTriggered.push("auth_guardrail:unauthorized_mutation");
+      errors.push(saveRes.error ?? "Unauthorized save rejected.");
     } else if (!saveRes.ok && saveRes.error) {
       errors.push(saveRes.error);
     }

@@ -32,11 +32,13 @@ jobs:
       - name: Unit & regression tests
         run: npm test
 
-      - name: Evaluation benchmark suite
-        run: npm run test:eval:phase4
+      - name: Phase 5 Final Evaluation Benchmark Suite
+        run: npm run test:eval:phase5
 
-      - name: Verify MCP server syntax
-        run: node --check scripts/mcp-server.mjs
+      - name: Verify MCP server & Worker CLI syntax
+        run: |
+          node --check scripts/mcp-server.mjs
+          node --check scripts/worker.mjs
 
       - name: Dependency audit (high/critical)
         run: npm audit --audit-level=high
@@ -109,3 +111,82 @@ jobs:
 
       - name: Run Python Google ADK pytest suite
         run: python -m pytest -v adk_service/tests
+
+  verify-docker-compose:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_USER: vantage
+      POSTGRES_PASSWORD: ci_pg_strong_password_987
+      POSTGRES_DB: vantage
+      REDIS_PASSWORD: ci_redis_strong_password_987
+      VANTAGE_ADMIN_TOKEN: ci_admin_token_987654321
+      VANTAGE_INGEST_TOKEN: ci_ingest_token_987654321
+      VANTAGE_SESSION_SECRET: ci_session_hmac_secret_987654321
+      VANTAGE_SCHEDULER_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build multi-service Docker images
+        run: docker compose build
+
+      - name: Start Postgres (pgvector), Redis (auth), ADK, and Web containers
+        run: docker compose up -d postgres redis vantage-adk vantage-web
+
+      - name: Wait for authenticated containers & /api/health readiness
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/api/health | grep -q '"ready":true'; then
+              echo "vantage-web ready!"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Container health timeout"
+          docker compose ps
+          exit 1
+
+      - name: Verify live cross-service requests, Redis auth, auth boundaries, worker & restart persistence
+        run: |
+          set -euo pipefail
+          # 1. Verify authenticated Redis health check inside compose container
+          docker compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --no-auth-warning ping' | grep -q PONG
+
+          # 2. Verify worker CLI health inside container
+          docker compose run --rm vantage-worker node --import ./scripts/ts-node-register.mjs scripts/worker.mjs --health
+
+          # 3. Verify unauthenticated memory rejection (401) & header-spoof rejection (403)
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/memory)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "x-vantage-token: $VANTAGE_ADMIN_TOKEN" -H 'x-vantage-user: attacker' http://127.0.0.1:3000/api/memory)" = "403"
+
+          # 4. Persist operator memory in PostgreSQL inside compose
+          curl -sf -X POST http://127.0.0.1:3000/api/memory \
+            -H "Content-Type: application/json" \
+            -H "x-vantage-token: $VANTAGE_ADMIN_TOKEN" \
+            -d '{"tier":"semantic","memoryKey":"compose-persist-key","content":"Container persistence test","consentGranted":true,"confirmed":true}' | grep -q "compose-persist-key"
+
+          # 5. Cross-service Web -> ADK research & Graph RAG
+          curl -sf -X POST http://127.0.0.1:3000/api/agents/research \
+            -H "Content-Type: application/json" \
+            -H "x-vantage-token: $VANTAGE_ADMIN_TOKEN" \
+            -d '{"objective":"Bengaluru AI startup grants","mode":"adk_multi_agent","retrievalMode":"graph_rag"}' | grep -q "observatory"
+
+          # 6. Restart web container and verify PostgreSQL persistence survives container restart
+          docker compose restart vantage-web
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:3000/api/health | grep -q '"ready":true'; then break; fi
+            sleep 2
+          done
+          curl -sf -H "x-vantage-token: $VANTAGE_ADMIN_TOKEN" http://127.0.0.1:3000/api/memory | grep -q "compose-persist-key"
+
+      - name: Dump compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=80
+
+      - name: Teardown compose stack
+        if: always()
+        run: docker compose down -v

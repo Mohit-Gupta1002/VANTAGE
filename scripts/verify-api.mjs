@@ -245,6 +245,41 @@ async function verify() {
     assert.strictEqual(dataPatch.record.progress, 60);
   }
 
+  // Phase 5: Health, Telemetry Metrics, Hybrid Router, Proactive Scheduler & Security CSP Headers
+  {
+    const healthRes = await fetch(`${BASE_URL}/api/health`);
+    assert.strictEqual(healthRes.status, 200);
+    assert.strictEqual(healthRes.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(healthRes.headers.get("content-security-policy")?.includes("default-src 'self'"));
+    const healthJson = await healthRes.json();
+    assert.strictEqual(healthJson.ready, true);
+    console.log(`✓ GET /api/health + CSP/nosniff headers: storage=${healthJson.storage.backend}, cache=${healthJson.cache.backend}`);
+
+    const routerRes = await fetch(`${BASE_URL}/api/router`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ taskType: "local_classification" }),
+    });
+    assert.strictEqual(routerRes.status, 200);
+    const routerJson = await routerRes.json();
+    assert.strictEqual(routerJson.decision.selectedBackend, "deterministic_local");
+    console.log(`✓ POST /api/router: backend=${routerJson.decision.selectedBackend}`);
+
+    const schedRes = await fetch(`${BASE_URL}/api/scheduler`);
+    assert.strictEqual(schedRes.status, 200);
+    const schedJson = await schedRes.json();
+    assert.ok(schedJson.briefing);
+    console.log(`✓ GET /api/scheduler: notifications=${schedJson.briefing.notifications.length}`);
+
+    if (TOKEN) {
+      const metricsRes = await fetch(`${BASE_URL}/api/metrics`, { headers: authHeaders });
+      assert.strictEqual(metricsRes.status, 200);
+      const metricsJson = await metricsRes.json();
+      assert.ok(metricsJson.telemetry);
+      console.log(`✓ GET /api/metrics: retrievalExecs=${metricsJson.telemetry.retrievalExecutionsTotal}`);
+    }
+  }
+
   console.log("\nALL LIVE HTTP ENDPOINTS & AUTH BOUNDARIES VERIFIED!");
 }
 

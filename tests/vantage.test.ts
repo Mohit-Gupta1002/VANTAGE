@@ -1461,6 +1461,29 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
         limit: 5,
       });
       assert.ok(livePgHits.length >= 1);
+
+      const liveMem = new AgentMemoryStore(livePg, new VantageCacheService("memory_fallback"));
+      const insertedMem = await liveMem.upsertMemory({
+        userId: "ci-pg-operator",
+        workspaceId: "default",
+        tier: "semantic",
+        memoryKey: "ci-live-pg-check",
+        content: "Verify real PostgreSQL memory SQL syntax",
+        provenance: "ci-test",
+        consentGranted: true,
+        confirmed: true,
+      });
+      const queriedMem = await livePg.listMemoryEntries({
+        userId: "ci-pg-operator",
+        workspaceId: "default",
+        tier: "semantic",
+        onlyConfirmed: true,
+      });
+      assert.ok(queriedMem.some((m) => m.id === insertedMem.id));
+      assert.equal(await livePg.deleteMemoryEntry(insertedMem.id, "ci-pg-operator", "default"), true);
+
+      const liveSubgraph = await livePg.queryKgSubgraph({ queryTerms: ["grants"], maxHops: 2 });
+      assert.ok(Array.isArray(liveSubgraph.entities));
     } finally {
       await livePg.close();
     }

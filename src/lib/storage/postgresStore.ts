@@ -900,7 +900,7 @@ export class PostgresIntelligenceStore implements IntelligenceStore {
     }
     params.push(options.limit ?? 50);
     const res = await this.pool.query<{ payload_json: unknown }>(
-      `SELECT payload_json FROM agent_memory ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT $${params.length}`,
+      `SELECT payload_json FROM agent_memory WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT $${params.length}`,
       params
     );
     return res.rows.map((r) => parseJsonPayload<AgentMemoryEntry>(r.payload_json));

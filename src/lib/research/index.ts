@@ -32,6 +32,7 @@ import {
 } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
 import { BM25Ranker } from "./bm25";
+import { getVantageCache } from "../cache/redisCache";
 import { analyzeDomainIntersection } from "./intersections";
 import type { IntelligenceRetriever, RetrievalFilter, RetrievedItem } from "./retrieverInterface";
 
@@ -171,6 +172,37 @@ export async function executeResearchQuery(
   const limit = Math.max(1, Math.min(20, params.limit ?? 6));
   const requestedMode: RetrievalMode = params.retrievalMode ?? "hybrid_rrf";
   const minVectorSimilarity = params.minVectorSimilarity ?? 0.38;
+  const cache = getVantageCache();
+  const canUseQueryCache =
+    !params.opportunitiesOverride && !params.signalsOverride && requestedMode !== "graph_rag";
+  const queryCacheKey = canUseQueryCache
+    ? cache.buildPublicQueryKey({
+        query: cleanQuery,
+        mode: requestedMode,
+        domain: params.domain,
+        geography: params.geography,
+        storeLocation: store.location,
+      })
+    : null;
+
+  if (queryCacheKey && params.includeDemoFallback !== false) {
+    const cachedReport = await cache.getJson<ResearchReport>(queryCacheKey);
+    if (cachedReport) {
+      return {
+        ...cachedReport,
+        executionTrace: cachedReport.executionTrace
+          ? {
+              ...cachedReport.executionTrace,
+              cacheStats: {
+                ...cachedReport.executionTrace.cacheStats,
+                redisCacheHit: true,
+                cacheBackend: cache.getBackendKind(),
+              },
+            }
+          : undefined,
+      };
+    }
+  }
 
   const filter: RetrievalFilter = {
     domain: params.domain,
@@ -683,6 +715,8 @@ export async function executeResearchQuery(
     cacheStats: {
       hits: cacheHits,
       misses: cacheMisses,
+      redisCacheHit: false,
+      cacheBackend: cache.getBackendKind(),
     },
     costEstimate: {
       embeddingTokens,
@@ -693,7 +727,7 @@ export async function executeResearchQuery(
     stages,
   };
 
-  return {
+  const finalReport: ResearchReport = {
     id: `rep-${Date.now()}`,
     query: cleanQuery,
     title: `Evidence-Grounded Intelligence Report: ${cleanQuery}`,
@@ -714,6 +748,12 @@ export async function executeResearchQuery(
     confidence,
     isDemo: !hasLiveCorpus && useDemoFallback,
   };
+
+  if (queryCacheKey && finalReport.evidenceStatus !== "insufficient") {
+    await cache.setJson(queryCacheKey, finalReport, 300);
+  }
+
+  return finalReport;
 }
 
 /**

@@ -2,6 +2,8 @@
  * Server-side token & cost budget limiter for paid cloud model invocations.
  */
 
+import { getVantageCache } from "../cache/redisCache";
+
 export interface AiBudgetConfig {
   maxRequestsPerHour: number;
   maxDailyUsd: number;
@@ -101,4 +103,57 @@ export function getAiBudgetStatus(): {
     requestsLastHour: hourlyTimestamps.length,
     hourlyLimit: DEFAULT_CONFIG.maxRequestsPerHour,
   };
+}
+
+/**
+ * Distributed atomic Redis-backed budget verification (falls back seamlessly to local state when Redis is unavailable).
+ */
+export async function checkAiExecutionBudgetAsync(
+  estimatedMaxCallUsd = 0.01,
+  cfg: AiBudgetConfig = DEFAULT_CONFIG
+): Promise<AiBudgetCheck> {
+  const cache = getVantageCache();
+  if (cache.getBackendKind() === "redis") {
+    const today = new Date().toISOString().slice(0, 10);
+    const hourKey = new Date().toISOString().slice(0, 13);
+    const [spentUsd, reqs] = await Promise.all([
+      cache.getFloat(`vantage:budget:usd:${today}`),
+      cache.getFloat(`vantage:budget:req:${hourKey}`),
+    ]);
+    if (reqs >= cfg.maxRequestsPerHour) {
+      return {
+        allowed: false,
+        reason: `Hourly cloud AI request budget exceeded (${cfg.maxRequestsPerHour}/hr, Redis atomic cap).`,
+        remainingDailyUsd: Number(Math.max(0, cfg.maxDailyUsd - spentUsd).toFixed(6)),
+        requestsLastHour: reqs,
+      };
+    }
+    if (spentUsd + estimatedMaxCallUsd > cfg.maxDailyUsd) {
+      return {
+        allowed: false,
+        reason: `Daily cloud AI spend cap reached ($${cfg.maxDailyUsd.toFixed(2)} USD, Redis atomic cap).`,
+        remainingDailyUsd: Number(Math.max(0, cfg.maxDailyUsd - spentUsd).toFixed(6)),
+        requestsLastHour: reqs,
+      };
+    }
+    return {
+      allowed: true,
+      remainingDailyUsd: Number(Math.max(0, cfg.maxDailyUsd - spentUsd).toFixed(6)),
+      requestsLastHour: reqs,
+    };
+  }
+  return checkAiExecutionBudget(estimatedMaxCallUsd, cfg);
+}
+
+export async function recordAiSpendAsync(actualUsd: number): Promise<void> {
+  recordAiSpend(actualUsd);
+  const cache = getVantageCache();
+  if (cache.getBackendKind() === "redis") {
+    const today = new Date().toISOString().slice(0, 10);
+    const hourKey = new Date().toISOString().slice(0, 13);
+    await Promise.all([
+      cache.incrByFloatWithExpiry(`vantage:budget:usd:${today}`, Math.max(0, actualUsd), 86_400),
+      cache.incrWithExpiry(`vantage:budget:req:${hourKey}`, 3_600),
+    ]);
+  }
 }

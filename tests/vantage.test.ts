@@ -56,6 +56,8 @@ import {
   assertCompatibleEmbeddingSpace,
 } from "../src/lib/storage";
 import type { PgPoolLike } from "../src/lib/storage/postgresStore";
+import { VantageCacheService, type RedisClientLike } from "../src/lib/cache/redisCache";
+import { AgentMemoryStore } from "../src/lib/memory/agentMemoryStore";
 
 const NOW = "2026-12-12T12:00:00.000Z";
 
@@ -1345,5 +1347,154 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
   }
 
   await pgStore.close();
+  await sqlite.close();
+});
+
+test("Phase 4 Redis Cache & AgentMemoryStore: fallback, atomic counters, invalidation, consent & cross-user isolation", async () => {
+  // 1. Test Redis backend using mock RedisClientLike + hit/miss telemetry + prefix invalidation
+  const backing = new Map<string, string>();
+  const mockRedis: RedisClientLike = {
+    async get(k) {
+      return backing.get(k) ?? null;
+    },
+    async set(k, v) {
+      backing.set(k, v);
+      return "OK";
+    },
+    async del(...keys) {
+      let c = 0;
+      for (const k of keys) if (backing.delete(k)) c++;
+      return c;
+    },
+    async incr(k) {
+      const n = Number(backing.get(k) ?? "0") + 1;
+      backing.set(k, String(n));
+      return n;
+    },
+    async incrbyfloat(k, d) {
+      const n = Number(backing.get(k) ?? "0") + d;
+      backing.set(k, String(n));
+      return String(n);
+    },
+    async expire() {
+      return 1;
+    },
+    async keys(pat) {
+      const p = pat.replace("*", "");
+      return Array.from(backing.keys()).filter((k) => k.startsWith(p));
+    },
+    async quit() {
+      return "OK";
+    },
+  };
+
+  const redisCache = new VantageCacheService(mockRedis);
+  assert.equal(redisCache.getBackendKind(), "redis");
+  assert.equal(await redisCache.getJson("vantage:q:miss"), null);
+  await redisCache.setJson("vantage:q:hit", { ok: true }, 60);
+  const hitVal = await redisCache.getJson<{ ok: boolean }>("vantage:q:hit");
+  assert.equal(hitVal?.ok, true);
+  assert.equal(redisCache.getStats().hits, 1);
+  assert.equal(redisCache.getStats().misses, 1);
+  assert.equal(await redisCache.incrByFloatWithExpiry("vantage:budget:usd:test", 0.25, 60), 0.25);
+  assert.equal(await redisCache.incrByFloatWithExpiry("vantage:budget:usd:test", 0.15, 60), 0.4);
+  assert.equal(await redisCache.invalidatePrefix("vantage:q:"), 1);
+  assert.equal(await redisCache.getJson("vantage:q:hit"), null);
+
+  // If live CI Redis (`REDIS_URL`) is available, verify real Redis connection too
+  const liveRedisUrl = process.env.REDIS_URL?.trim();
+  if (liveRedisUrl && liveRedisUrl !== "redis://localhost:6379") {
+    const realCache = new VantageCacheService(liveRedisUrl);
+    try {
+      await realCache.setJson("vantage:ci:ping", { ok: true }, 30);
+      const ping = await realCache.getJson<{ ok: boolean }>("vantage:ci:ping");
+      assert.equal(ping?.ok, true);
+      await realCache.deleteKey("vantage:ci:ping");
+    } finally {
+      await realCache.close();
+    }
+  }
+
+  // 2. Test graceful fallback when Redis is unavailable
+  const memFallback = new VantageCacheService();
+  assert.equal(memFallback.getBackendKind(), "memory_fallback");
+  await memFallback.setJson("vantage:q:local", { val: 42 }, 60);
+  assert.equal((await memFallback.getJson<{ val: number }>("vantage:q:local"))?.val, 42);
+
+  // 3. Test AgentMemoryStore: consent, inferred vs confirmed, feedback, cross-user isolation & deletion
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+  const mem = new AgentMemoryStore(sqlite, memFallback);
+
+  await assert.rejects(
+    () =>
+      mem.upsertMemory({
+        userId: "user-alice",
+        tier: "semantic",
+        memoryKey: "goal",
+        content: "Focus on India AI grants",
+        provenance: "ui",
+        consentGranted: false,
+      }),
+    /consent/i
+  );
+
+  // Working memory + consented semantic preference
+  await mem.upsertMemory({
+    userId: "user-alice",
+    workspaceId: "ws-1",
+    tier: "working",
+    memoryKey: "active-topic",
+    content: "Procurement automation & AI regulations",
+    provenance: "session-1",
+    consentGranted: false,
+  });
+  const unconfirmed = await mem.recordFeedback({
+    userId: "user-alice",
+    workspaceId: "ws-1",
+    targetType: "opportunity",
+    targetId: "opp-123",
+    action: "dismiss",
+    rationale: "Requires 10yr onsite residency",
+    consentForMemory: true,
+  });
+  assert.equal(unconfirmed.inferredMemory?.confirmed, false);
+  // Confirmed filter must exclude inferred preference until user explicitly confirms
+  assert.equal(
+    (await mem.listMemories({ userId: "user-alice", workspaceId: "ws-1", tier: "semantic", onlyConfirmed: true })).length,
+    0
+  );
+  const confirmed = await mem.confirmMemory(unconfirmed.inferredMemory!.id, "user-alice", "ws-1");
+  assert.equal(confirmed?.confirmed, true);
+  assert.equal(
+    (await mem.listMemories({ userId: "user-alice", workspaceId: "ws-1", tier: "semantic", onlyConfirmed: true })).length,
+    1
+  );
+
+  // Cross-user isolation: user-bob cannot read, edit, confirm, or delete user-alice's memories!
+  assert.equal((await mem.listMemories({ userId: "user-bob", workspaceId: "ws-1" })).length, 0);
+  assert.equal(await mem.deleteMemory(confirmed!.id, "user-bob", "ws-1"), false);
+  assert.equal(await mem.updateMemoryContent(confirmed!.id, "user-bob", "ws-1", { content: "tamper" }), null);
+
+  // Research history & session continuity
+  await mem.recordResearchEpisode({
+    userId: "user-alice",
+    workspaceId: "ws-1",
+    sessionId: "sess-a1",
+    objective: "India AI compliance grants",
+    executionMode: "adk_multi_agent",
+    retrievalMode: "hybrid_rrf",
+    evidenceStatus: "grounded",
+    matchedOpportunityIds: ["opp-1"],
+    verifiedClaimsCount: 3,
+    executionOrigin: "offline_adk_tools_fallback",
+    latencyMs: 22.5,
+    summary: "Found 1 grant.",
+    consentGranted: true,
+  });
+  assert.equal((await sqlite.getResearchHistory({ userId: "user-alice", workspaceId: "ws-1" })).length, 1);
+  assert.equal((await sqlite.getResearchHistory({ userId: "user-bob", workspaceId: "ws-1" })).length, 0);
+
+  // Owner deletion succeeds
+  assert.equal(await mem.deleteMemory(confirmed!.id, "user-alice", "ws-1"), true);
   await sqlite.close();
 });

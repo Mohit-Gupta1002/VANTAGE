@@ -5,6 +5,7 @@ import type {
   Opportunity,
   SourceHealthRecord,
 } from "../../types/index";
+import { getVantageCache } from "../cache/redisCache";
 import { logEvent } from "../logging/logger";
 import { CachedEmbeddingService, ensureChunksIndexed } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
@@ -256,6 +257,21 @@ export async function runIngestionPipeline(
   };
 
   await store.recordIngestionRun(summary);
+
+  // Invalidate cached query reports and record per-source freshness TTL
+  try {
+    const cache = getVantageCache();
+    await cache.invalidatePrefix("vantage:q:");
+    for (const r of sourceResults) {
+      await cache.setJson(
+        `vantage:fresh:${r.sourceId}`,
+        { ok: r.ok, syncedAt: completedAt, persisted: r.persistedOpportunities + r.persistedSignals },
+        600
+      );
+    }
+  } catch {
+    // Non-fatal cache invalidation error
+  }
 
   logEvent("info", "ingestion_run_completed", {
     runId,

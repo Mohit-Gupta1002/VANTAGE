@@ -12,6 +12,8 @@
     "test:engine": "node scripts/test-engine.mjs",
     "test:eval": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs",
     "test:eval:phase3": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase3",
+    "test:eval:phase4": "node --import ./scripts/ts-node-register.mjs scripts/evaluate.mjs --phase4",
+    "db:migrate:pg": "node --import ./scripts/ts-node-register.mjs scripts/migrate-pg.mjs",
     "mcp:server": "node --import ./scripts/ts-node-register.mjs scripts/mcp-server.mjs",
     "verify:api": "node scripts/verify-api.mjs",
     "verify:browser": "node scripts/verify-browser.mjs"

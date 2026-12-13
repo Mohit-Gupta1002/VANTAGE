@@ -52,25 +52,37 @@ export function linkQueryEntities(
 ): KgEntity[] {
   const qLower = query.toLowerCase();
   const qTokens = new Set(tokenizeText(query));
-  const scored: Array<{ entity: KgEntity; score: number }> = [];
+  const scored: Array<{ entity: KgEntity; score: number; matchedTokens: string[] }> = [];
 
   for (const ent of entities) {
     let score = 0;
     const nameLower = ent.name.toLowerCase();
-    if (qLower.includes(nameLower)) {
-      score += 4;
+    const isHubType = ent.entityType === "geography" || ent.entityType === "industry";
+    if (nameLower.length >= 4 && qLower.includes(nameLower)) {
+      score += isHubType ? 1.8 : 4.5;
     }
-    const entTokens = tokenizeText(`${ent.name} ${ent.aliases.join(" ")} ${ent.normalizedKey}`);
-    let matched = 0;
+    // Never tokenize ent.normalizedKey prefix (entity type like 'technology') into content tokens
+    const entTokens = Array.from(new Set(tokenizeText(`${ent.name} ${ent.aliases.join(" ")}`)));
+    const matchedTokens: string[] = [];
     for (const tok of entTokens) {
-      if (qTokens.has(tok)) matched += 1;
+      if (qTokens.has(tok)) matchedTokens.push(tok);
     }
-    if (matched > 0) {
-      score += matched / Math.max(1, entTokens.length) + matched * 0.6;
+    const coverage = matchedTokens.length / Math.max(1, entTokens.length);
+    if (matchedTokens.length >= 2 || (matchedTokens.length === 1 && coverage >= 0.5)) {
+      const typeWeight = isHubType ? 0.55 : 1.0;
+      score += (coverage * 1.4 + matchedTokens.length * 0.7) * typeWeight;
     }
-    if (score >= 0.8) {
-      scored.push({ entity: ent, score });
+    if (score >= 1.2) {
+      scored.push({ entity: ent, score, matchedTokens });
     }
+  }
+
+  // Abstention guard: for multi-concept queries (3+ tokens), require >= 2 distinct query tokens linked
+  // unless an explicit phrase matched a specific non-hub entity, preventing noisy single-token accidents.
+  const distinctQueryTokensMatched = new Set(scored.flatMap((s) => s.matchedTokens));
+  const hasSpecificPhraseHit = scored.some((s) => s.score >= 4.0);
+  if (qTokens.size >= 3 && distinctQueryTokensMatched.size < 2 && !hasSpecificPhraseHit) {
+    return [];
   }
 
   return scored

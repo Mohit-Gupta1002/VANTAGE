@@ -33,7 +33,7 @@ jobs:
         run: npm test
 
       - name: Evaluation benchmark suite
-        run: npm run test:eval:phase3
+        run: npm run test:eval:phase4
 
       - name: Verify MCP server syntax
         run: node --check scripts/mcp-server.mjs
@@ -43,6 +43,52 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  verify-postgres-redis:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: vantage
+          POSTGRES_PASSWORD: vantage_ci_secret
+          POSTGRES_DB: vantage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U vantage -d vantage"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run integration tests against live pgvector & Redis
+        env:
+          DATABASE_URL: postgresql://vantage:vantage_ci_secret@127.0.0.1:5432/vantage
+          REDIS_URL: redis://127.0.0.1:6379
+          VANTAGE_ENABLE_LOCAL_REDIS: "true"
+        run: npm test
 
   verify-adk-python:
     runs-on: ubuntu-latest

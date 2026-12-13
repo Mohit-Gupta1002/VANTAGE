@@ -169,6 +169,48 @@ async function verify() {
     });
     console.log(`✓ POST /api/internal/mcp (forbidden SQL tool): Status ${mcpSql.status} (expected 403)`);
     assert.strictEqual(mcpSql.status, 403);
+
+    // Phase 4: Memory isolation & consent auth gate
+    const unauthMem = await fetch(`${BASE_URL}/api/memory`);
+    assert.strictEqual(unauthMem.status, 401);
+    const createdMem = await fetch(`${BASE_URL}/api/memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({
+        tier: "semantic",
+        memoryKey: "smoke-pref",
+        content: "Prefer Bengaluru AI compliance opportunities",
+        consentGranted: true,
+        confirmed: true,
+      }),
+    });
+    assert.strictEqual(createdMem.status, 201);
+    const createdMemJson = await createdMem.json();
+    const delMem = await fetch(`${BASE_URL}/api/memory?id=${createdMemJson.entry.id}`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    assert.strictEqual(delMem.status, 200);
+    console.log("✓ GET/POST/DELETE /api/memory auth + lifecycle verified");
+  }
+
+  // Phase 4: Knowledge Graph Explorer & Graph RAG smoke checks
+  {
+    const graphRes = await fetch(`${BASE_URL}/api/graph`);
+    assert.strictEqual(graphRes.status, 200);
+    const graphJson = await graphRes.json();
+    assert.ok(graphJson.totalEntities >= 1);
+    console.log(`✓ GET /api/graph: Entities=${graphJson.totalEntities}, VerifiedEdges=${graphJson.verifiedEdgesCount}`);
+
+    const gragRes = await fetch(`${BASE_URL}/api/research`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ query: "Bengaluru AI India grants", retrievalMode: "graph_rag" }),
+    });
+    assert.strictEqual(gragRes.status, 200);
+    const gragJson = await gragRes.json();
+    assert.strictEqual(gragJson.report.executionTrace.retrievalMode, "graph_rag");
+    console.log(`✓ POST /api/research (graph_rag): Status=${gragJson.report.evidenceStatus}`);
   }
 
   // POST and PATCH /api/my-opportunities

@@ -42,6 +42,7 @@ import {
 import { executeVantageMcpTool } from "../src/lib/mcp/tools";
 import { executeAgenticResearch } from "../src/lib/agents/orchestrator";
 import { runPhase3AgentComparison } from "../src/lib/evaluation/phase3Eval";
+import { runPhase4Evaluation } from "../src/lib/evaluation/phase4Eval";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { NextRequest } from "next/server";
@@ -1641,4 +1642,14 @@ test("Phase 4 Graph RAG: multi-hop reasoning across regulations, document intell
   assert.equal(unrelatedReport.graphHypotheses?.length ?? 0, 0);
 
   await sqlite.close();
+
+  // Execute Phase 4 comprehensive evaluation harness sanity check
+  const p4 = await runPhase4Evaluation();
+  assert.ok(p4.corpusSize >= 125);
+  assert.equal(p4.memoryAndCacheMetrics.crossUserLeakageCount, 0);
+  assert.equal(p4.memoryAndCacheMetrics.unconfirmedAutoAcceptedCount, 0);
+  assert.equal(p4.memoryAndCacheMetrics.memoryDeleteVerified, true);
+  assert.equal(p4.memoryAndCacheMetrics.staleCacheInvalidationPassed, true);
+  assert.equal(p4.knowledgeGraphMetrics.adversarialFalseRelationshipRejectionRate.estimate, 1);
+  assert.equal(p4.concurrencyAndCost.concurrentSucceededCount, 10);
 });

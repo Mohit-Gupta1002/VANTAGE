@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 const BASE_URL = process.env.VANTAGE_BASE_URL || "http://localhost:3000";
+const ADMIN_TOKEN = process.env.VANTAGE_ADMIN_TOKEN || process.env.VANTAGE_INGEST_TOKEN || "";
 
 async function launchBrowser() {
   try {
@@ -34,6 +35,15 @@ async function runBrowserVerification() {
   });
 
   try {
+    // 0. Authenticate workstation cookie session when admin token is configured
+    if (ADMIN_TOKEN) {
+      const authRes = await page.request.post(`${BASE_URL}/api/auth/session`, {
+        data: { token: ADMIN_TOKEN },
+      });
+      assert.equal(authRes.ok(), true, `Workstation auth failed with HTTP ${authRes.status()}`);
+      console.log("✓ Authenticated workstation session cookie verified");
+    }
+
     // 1. Load Overview at Desktop 1440x900
     await page.goto(BASE_URL, { waitUntil: "networkidle", timeout: 30_000 });
     await page.waitForSelector("text=VANTAGE", { timeout: 10_000 });
@@ -120,6 +130,14 @@ async function runBrowserVerification() {
     await page.waitForSelector("text=Method: bm25", { timeout: 10_000 });
     console.log("✓ Browser Retrieval Mode selector (hybrid_rrf -> bm25) verified");
 
+    // Verify Graph RAG mode selector in browser
+    await modeSelect.selectOption("graph_rag");
+    await searchInput.fill("Bengaluru AI India");
+    await submitBtn.click();
+    await page.waitForSelector("text=Method: graph_rag", { timeout: 10_000 });
+    console.log("✓ Browser Graph RAG retrieval mode verified");
+    await modeSelect.selectOption("hybrid_rrf");
+
     // Verify Phase 3 Agent Execution Observatory in browser (adk_multi_agent)
     const execModeSelect = page.getByLabel("Execution Mode");
     await execModeSelect.selectOption("adk_multi_agent");
@@ -133,6 +151,15 @@ async function runBrowserVerification() {
 
     // Close Research Modal via close button
     await page.locator("div.fixed.inset-0 button").first().click();
+
+    // 6b. Verify Phase 4 Knowledge Graph Explorer & Profile Agent Memory UI
+    await page.getByRole("button", { name: "Knowledge Graph" }).click();
+    await page.waitForSelector('[data-testid="knowledge-graph-explorer"]', { timeout: 10_000 });
+    console.log("✓ Knowledge Graph Explorer view verified");
+
+    await page.getByRole("button", { name: "Profile & Settings" }).click();
+    await page.waitForSelector('[data-testid="agent-memory-panel"]', { timeout: 10_000 });
+    console.log("✓ Profile & Agent Memory Management panel verified");
 
     // 7. Test Responsive Mobile Layout (390x844)
     await page.setViewportSize({ width: 390, height: 844 });

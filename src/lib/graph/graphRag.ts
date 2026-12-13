@@ -70,6 +70,13 @@ export async function executeGraphRagExpansion(params: {
     };
   }
 
+  // Compute node degree to down-weight high-fanout hub nodes (e.g. geography:india)
+  const degreeByEntity = new Map<string, number>();
+  for (const e of edges) {
+    degreeByEntity.set(e.sourceEntityId, (degreeByEntity.get(e.sourceEntityId) ?? 0) + 1);
+    degreeByEntity.set(e.targetEntityId, (degreeByEntity.get(e.targetEntityId) ?? 0) + 1);
+  }
+
   const paths = traverseBoundedPaths({
     seedEntityIds: linked.map((e) => e.id),
     entities,
@@ -120,16 +127,27 @@ export async function executeGraphRagExpansion(params: {
       if (step.sourceUrl) pathUrls.add(step.sourceUrl);
     }
 
+    // Seed specificity: non-hub entities (regulations, programmes, technologies, skills) get higher weight
+    // while keeping total RRF bonus bounded so verified BM25+Vector top hits are complemented, not drowned out.
+    const seedStep = path[0];
+    const seedDeg = Math.max(1, degreeByEntity.get(seedStep.fromEntityId) ?? 1);
+    const seedIsHub = seedStep.fromType === "geography" || seedStep.fromType === "industry";
+    const specificity = (seedIsHub ? 0.35 : 1.0) / Math.sqrt(Math.max(1, seedDeg / 2));
     const hopDecay = 1 / path.length;
     const verifiedRatio =
       path.filter((s) => s.verificationStatus === "verified_evidence").length / path.length;
-    const boostScore = Number((0.02 + hopDecay * verifiedRatio * 0.035).toFixed(5));
+    const boostScore = Number(
+      Math.min(0.014, 0.002 + hopDecay * verifiedRatio * specificity * 0.012).toFixed(5)
+    );
 
+    // Accumulate distinct-path boost (up to capped 0.022) so docs supported by MULTIPLE seed paths rise naturally!
     for (const oppId of pathOppIds) {
-      opportunityBoosts.set(oppId, Math.max(opportunityBoosts.get(oppId) ?? 0, boostScore));
+      const accum = Math.min(0.022, (opportunityBoosts.get(oppId) ?? 0) + boostScore);
+      opportunityBoosts.set(oppId, Number(accum.toFixed(5)));
     }
     for (const sigId of pathSigIds) {
-      signalBoosts.set(sigId, Math.max(signalBoosts.get(sigId) ?? 0, boostScore));
+      const accum = Math.min(0.02, (signalBoosts.get(sigId) ?? 0) + boostScore);
+      signalBoosts.set(sigId, Number(accum.toFixed(5)));
     }
 
     if (pathOppIds.size > 0 || path.length >= 2) {

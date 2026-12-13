@@ -41,6 +41,6 @@ pytest -v adk_service/tests
 - **Strict Network & Prompt Guardrails**: Route every external source fetch through `safeFetch()` + `SOURCE_REGISTRY` allowlists and sanitize all external text before RAG/KG indexing.
 - **No Tracked Secrets or Runtime State**: Never commit `.env*` secrets, `*.db`, `*.sqlite`, or temporary benchmark outputs.
 
-## 4. Open-Source License Status
+## 4. Open-Source License
 
-> **Notice**: No open-source `LICENSE` file is committed yet. Adoption of an MIT (or owner-selected) `LICENSE` is pending explicit approval from the repository owner (`Mohit-Gupta1002`).
+Released under the [MIT License](./LICENSE) (`Copyright (c) 2026 Mohit Gupta`).

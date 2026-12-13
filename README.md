@@ -98,7 +98,7 @@ For full production multi-container setup (`Next.js`, `Python ADK`, `PostgreSQL 
 - **Live Gemini Cloud Inference Verification**: Verified locally with server-side `.env.local` (`GEMINI_API_KEY`) across `gemini-embedding-001` (`768`-d MRL vectors), `gemini-3.5-flash-lite` Hybrid RAG & Graph RAG (`100%` verified claim support), live Python Google ADK single-agent & 4-agent workflows (`live_gemini_adk`), MCP stdio (`14` tools), and `$0.01` HTTP `429` budget enforcement. Public GitHub CI runners do not hold `GEMINI_API_KEY` secrets and run deterministic/offline fallback suites at `$0.00` cost. On Gemini Free Tier, bulk re-indexing of all `599` chunks slices `90`/batch and persists partial neural caches (`183` chunks) while transparently disclosing Free-Tier `429` fallback for any uncached tail.
 - **Browser Prompt API (Gemini Nano)**: `probeBrowserGeminiNano()` probes `window.LanguageModel` / `window.ai` exclusively inside client browsers; server/headless Node never fabricates Gemini Nano availability.
 - **Local Docker vs. CI Docker Compose**: Docker CLI is absent on this Windows workstation, so Docker Compose validation (`docker compose config`, `build`, authenticated Redis/Postgres health checks, Web↔ADK requests, worker health, and container restart persistence) is executed on GitHub Actions Linux (`verify-docker-compose`).
-- **License**: No OSS `LICENSE` file has been committed yet pending explicit repository owner approval.
+- **License**: Released under the [MIT License](./LICENSE) (`Copyright (c) 2026 Mohit Gupta`).
 
 ---
 

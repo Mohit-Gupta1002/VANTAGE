@@ -5,7 +5,13 @@ import { logEvent } from "../logging/logger";
 
 export interface RedisClientLike {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, mode?: "EX", ttlSeconds?: number): Promise<unknown>;
+  set(
+    key: string,
+    value: string,
+    mode?: "EX",
+    ttlSeconds?: number,
+    condition?: "NX"
+  ): Promise<unknown>;
   del(...keys: string[]): Promise<number>;
   incr(key: string): Promise<number>;
   incrbyfloat(key: string, increment: number): Promise<string>;
@@ -154,6 +160,41 @@ export class VantageCacheService {
       }
     }
     this.setMemory(key, serialized, ttlSeconds);
+  }
+
+  /**
+   * Distributed lock primitive (Redis SET ... EX ... NX, falling back to in-memory lock).
+   */
+  public async acquireLock(key: string, ownerToken: string, ttlSeconds = 120): Promise<boolean> {
+    if (this.redis && this.redisHealthy) {
+      try {
+        const res = await this.redis.set(key, ownerToken, "EX", Math.max(5, ttlSeconds), "NX");
+        return res === "OK";
+      } catch {
+        this.redisHealthy = false;
+      }
+    }
+    this.sweepExpired();
+    if (this.memory.has(key)) return false;
+    this.setMemory(key, ownerToken, ttlSeconds);
+    return true;
+  }
+
+  public async releaseLock(key: string, ownerToken: string): Promise<void> {
+    const curMem = this.getMemory(key);
+    if (curMem === ownerToken) {
+      this.memory.delete(key);
+    }
+    if (this.redis && this.redisHealthy) {
+      try {
+        const cur = await this.redis.get(key);
+        if (cur === ownerToken) {
+          await this.redis.del(key);
+        }
+      } catch {
+        this.redisHealthy = false;
+      }
+    }
   }
 
   public async deleteKey(key: string): Promise<void> {

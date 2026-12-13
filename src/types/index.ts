@@ -706,3 +706,184 @@ export interface AgentObservatoryReport {
   strategicBriefing: string;
   recommendedActions: string[];
 }
+
+// --- Phase 5: Autonomous Monitoring, Proactive Briefings, Hybrid Routing & Observability ---
+
+export type MonitoringTopicKey =
+  | "ai_engineering_internships"
+  | "research_university"
+  | "fellowships"
+  | "startup_grants"
+  | "hackathons_events"
+  | "emerging_tech";
+
+export interface MonitoringScheduleConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  topics: Record<MonitoringTopicKey, boolean>;
+  deadlineAlertWindowDays: number;
+  externalAlertsOptIn: boolean;
+  externalChannel: "none" | "webhook" | "email_digest";
+  externalTargetUrl?: string;
+  externalMaxPerDay: number;
+  updatedAt: string;
+}
+
+export interface ScheduledJobRunRecord {
+  jobId: string;
+  idempotencyKey: string;
+  trigger: "cron_worker" | "manual_api" | "in_app_tick";
+  status: "succeeded" | "skipped_locked" | "skipped_disabled" | "partial_failure" | "failed";
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  sourcesAttempted: number;
+  sourcesSucceeded: number;
+  sourcesFailed: number;
+  newOpportunities: number;
+  updatedOpportunities: number;
+  changedEligibilityCount: number;
+  deadlinesTracked: number;
+  errorMessage?: string;
+}
+
+export type NotificationCategory =
+  | "new_opportunity"
+  | "approaching_deadline"
+  | "changed_eligibility"
+  | "source_update"
+  | "emerging_research"
+  | "personalized_recommendation";
+
+export interface InAppNotification {
+  id: string;
+  category: NotificationCategory;
+  severity: "urgent" | "actionable" | "info";
+  title: string;
+  summary: string;
+  evidenceSourceName: string;
+  evidenceUrl: string;
+  recommendedAction: string;
+  opportunityId?: string;
+  deadline?: string | null;
+  daysUntilDeadline?: number | null;
+  createdAt: string;
+  read: boolean;
+  dismissed: boolean;
+}
+
+export interface EligibilityDiffItem {
+  opportunityId: string;
+  title: string;
+  sourceName: string;
+  sourceUrl: string;
+  previousCriteria: string[];
+  currentCriteria: string[];
+  detectedAt: string;
+}
+
+export interface ProactiveBriefingReport {
+  generatedAt: string;
+  dataOrigin: "live_and_cached" | "demo_only";
+  scheduleEnabled: boolean;
+  newlyDiscovered: Array<{
+    id: string;
+    title: string;
+    category: OpportunityCategory;
+    sourceName: string;
+    url: string;
+    topicMatched: MonitoringTopicKey | "general";
+    retrievedAt: string;
+  }>;
+  approachingDeadlines: Array<{
+    id: string;
+    title: string;
+    deadline: string;
+    daysRemaining: number;
+    sourceName: string;
+    url: string;
+    personalFitScore: number;
+  }>;
+  changedEligibility: EligibilityDiffItem[];
+  sourceUpdates: Array<{
+    sourceId: string;
+    sourceName: string;
+    status: "healthy" | "degraded" | "failing" | "never_synced";
+    lastSyncedAt: string;
+    recordsFetched: number;
+    lastError?: string | null;
+  }>;
+  emergingResearch: Array<{
+    id: string;
+    title: string;
+    sourceName: string;
+    url: string;
+    publishedAt: string;
+    evidenceQuality: number;
+  }>;
+  personalizedRecommendations: Array<{
+    id: string;
+    title: string;
+    totalScore: number;
+    personalFitScore: number;
+    whyNow: string;
+    nextAction: string;
+    url: string;
+  }>;
+  notifications: InAppNotification[];
+  externalDispatchStatus:
+    | "disabled_opt_in_required"
+    | "skipped_no_verified_target"
+    | "rate_limited"
+    | "ready_opt_in_digest_only";
+}
+
+export type ModelTaskComplexity =
+  | "local_extraction"
+  | "local_classification"
+  | "local_ranking"
+  | "cloud_synthesis"
+  | "cloud_agentic_reasoning";
+
+export interface HybridRouteDecision {
+  taskType: ModelTaskComplexity;
+  selectedBackend: "deterministic_local" | "browser_prompt_api_optional" | "cloud_gemini";
+  modelId: string;
+  rationale: string;
+  privacyPreservedLocal: boolean;
+  estimatedCostUsd: number;
+  estimatedLatencyTier: "sub_20ms" | "sub_150ms" | "cloud_1s_plus";
+  fallbackDisclosure?: string;
+}
+
+export interface TelemetryMetricSnapshot {
+  capturedAt: string;
+  processUptimeSeconds: number;
+  apiRequestsTotal: number;
+  apiErrorsTotal: number;
+  apiAvgLatencyMs: number;
+  authFailuresTotal: number;
+  ingestionRunsTotal: number;
+  ingestionFailuresTotal: number;
+  scheduledJobsTotal: number;
+  scheduledJobFailuresTotal: number;
+  agentExecutionsTotal: number;
+  agentToolCallsTotal: number;
+  agentToolErrorsTotal: number;
+  retrievalExecutionsTotal: number;
+  retrievalAvgLatencyMs: number;
+  aiCallsTotal: number;
+  aiEstimatedUsdToday: number;
+  cacheBackend: "redis" | "memory_fallback";
+  cacheHitRate: number;
+  storageBackend: "postgres" | "sqlite" | "json";
+  recentSpans: Array<{
+    spanId: string;
+    traceId: string;
+    name: string;
+    status: "ok" | "error";
+    durationMs: number;
+    startedAt: string;
+    attributes: Record<string, string | number | boolean>;
+  }>;
+}

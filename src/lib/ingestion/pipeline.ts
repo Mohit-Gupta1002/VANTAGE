@@ -8,6 +8,7 @@ import type {
 import { getVantageCache } from "../cache/redisCache";
 import { syncKnowledgeGraphFromStore } from "../graph/traversal";
 import { logEvent } from "../logging/logger";
+import { recordIngestionMetric } from "../observability/telemetry";
 import { CachedEmbeddingService, ensureChunksIndexed } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
 import { SOURCE_REGISTRY } from "./registry";
@@ -277,6 +278,8 @@ export async function runIngestionPipeline(
   } catch {
     // Non-fatal cache invalidation error
   }
+
+  recordIngestionMetric(sourcesFailed > 0 && sourcesSucceeded === 0);
 
   logEvent("info", "ingestion_run_completed", {
     runId,

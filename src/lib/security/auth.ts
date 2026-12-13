@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
+import { recordAuthFailureMetric } from "../observability/telemetry";
 
 interface RateBucket {
   timestamps: number[];
@@ -195,6 +196,7 @@ export function verifyWorkstationAuthorization(request: NextRequest): AuthCheckR
         authenticatedWorkspaceId: scope.workspaceId,
       };
     }
+    recordAuthFailureMetric();
     return {
       authorized: false,
       mode: "rejected",
@@ -204,6 +206,7 @@ export function verifyWorkstationAuthorization(request: NextRequest): AuthCheckR
   }
 
   if (process.env.NODE_ENV === "production") {
+    recordAuthFailureMetric();
     return {
       authorized: false,
       mode: "rejected",
@@ -214,6 +217,7 @@ export function verifyWorkstationAuthorization(request: NextRequest): AuthCheckR
   }
 
   if (!isLocalLoopbackRequest(request)) {
+    recordAuthFailureMetric();
     return {
       authorized: false,
       mode: "rejected",

@@ -12,6 +12,7 @@ import type {
 import { executeVantageMcpTool, type McpToolResult } from "../mcp/tools";
 import { AgentMemoryStore } from "../memory/agentMemoryStore";
 import { executeResearchQuery } from "../research";
+import { recordAgentMetric } from "../observability/telemetry";
 import {
   reconcileAiExecutionBudget,
   reserveAiExecutionBudget,
@@ -632,12 +633,20 @@ export async function executeAgenticResearch(
   };
 
   // Persist research continuity & ADK session state for authorized callers without overrides
+  recordAgentMetric({
+    toolCalls: toolCalls.length,
+    toolErrors: toolCalls.filter((t) => t.status === "error").length,
+    usedCloudAi: observatoryReport.executionOrigin === "live_gemini_adk",
+    durationMs: observatoryReport.totalLatencyMs,
+    mode: opts.mode,
+  });
+
   if (opts.authorized && !opts.opportunitiesOverride) {
     try {
       const memStore = new AgentMemoryStore(opts.store);
       await memStore.recordResearchEpisode({
-        userId: "workstation-owner",
-        workspaceId: "default",
+        userId: opts.userId ?? "workstation-owner",
+        workspaceId: opts.workspaceId ?? "default",
         sessionId: runId,
         objective,
         executionMode: opts.mode,

@@ -31,6 +31,7 @@ import {
   type GroundedChunkInput,
 } from "../rag";
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
+import { recordRetrievalMetric } from "../observability/telemetry";
 import { BM25Ranker } from "./bm25";
 import { getVantageCache } from "../cache/redisCache";
 import { executeGraphRagExpansion } from "../graph/graphRag";
@@ -178,12 +179,12 @@ export async function executeResearchQuery(
     !params.opportunitiesOverride && !params.signalsOverride && requestedMode !== "graph_rag";
   const queryCacheKey = canUseQueryCache
     ? cache.buildPublicQueryKey({
-        query: cleanQuery,
-        mode: requestedMode,
-        domain: params.domain,
-        geography: params.geography,
-        storeLocation: store.location,
-      })
+      query: cleanQuery,
+      mode: requestedMode,
+      domain: params.domain,
+      geography: params.geography,
+      storeLocation: store.location,
+    })
     : null;
 
   if (queryCacheKey && params.includeDemoFallback !== false) {
@@ -193,13 +194,13 @@ export async function executeResearchQuery(
         ...cachedReport,
         executionTrace: cachedReport.executionTrace
           ? {
-              ...cachedReport.executionTrace,
-              cacheStats: {
-                ...cachedReport.executionTrace.cacheStats,
-                redisCacheHit: true,
-                cacheBackend: cache.getBackendKind(),
-              },
-            }
+            ...cachedReport.executionTrace,
+            cacheStats: {
+              ...cachedReport.executionTrace.cacheStats,
+              redisCacheHit: true,
+              cacheBackend: cache.getBackendKind(),
+            },
+          }
           : undefined,
       };
     }
@@ -226,13 +227,13 @@ export async function executeResearchQuery(
   const oppCorpus = hasLiveCorpus
     ? persistedOpps
     : useDemoFallback
-    ? SEED_OPPORTUNITIES
-    : [];
+      ? SEED_OPPORTUNITIES
+      : [];
   const sigCorpus = hasLiveCorpus
     ? persistedSignals
     : useDemoFallback
-    ? RAW_SIGNALS
-    : [];
+      ? RAW_SIGNALS
+      : [];
 
   const filteredOpps = oppCorpus.filter((o) => matchesOppFilters(o, filter));
   const filteredSigs = sigCorpus.filter((s) => matchesSignalFilters(s, filter));
@@ -243,8 +244,8 @@ export async function executeResearchQuery(
     notes: hasLiveCorpus
       ? `Loaded ${filteredOpps.length} filtered opportunities and ${filteredSigs.length} signals.`
       : useDemoFallback
-      ? "Live corpus empty; loaded demonstration records with explicit DEMO attribution."
-      : "Live corpus empty; demo fallback disabled.",
+        ? "Live corpus empty; loaded demonstration records with explicit DEMO attribution."
+        : "Live corpus empty; demo fallback disabled.",
   });
 
   const oppById = new Map(filteredOpps.map((o) => [o.id, o]));
@@ -320,51 +321,51 @@ export async function executeResearchQuery(
 
       const rawVecOpps = usePgVectorSql
         ? (
-            await store.searchChunksByVector(queryVector, {
-              embeddingModel: qEmb.modelId,
-              embeddingDimension: queryVector.length,
-              docKind: "opportunity",
-              includeExpired: filter.includeExpired,
-              domain: filter.domain,
-              category: filter.category,
-              geography: filter.geography,
-              limit: candidatePoolSize,
-              minSimilarity: minVectorSimilarity,
-            })
-          ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
+          await store.searchChunksByVector(queryVector, {
+            embeddingModel: qEmb.modelId,
+            embeddingDimension: queryVector.length,
+            docKind: "opportunity",
+            includeExpired: filter.includeExpired,
+            domain: filter.domain,
+            category: filter.category,
+            geography: filter.geography,
+            limit: candidatePoolSize,
+            minSimilarity: minVectorSimilarity,
+          })
+        ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
         : searchVectorChunks(
-            queryVector,
-            indexed.chunks,
-            filter,
-            "opportunity",
-            candidatePoolSize,
-            minVectorSimilarity,
-            qEmb.modelId
-          );
+          queryVector,
+          indexed.chunks,
+          filter,
+          "opportunity",
+          candidatePoolSize,
+          minVectorSimilarity,
+          qEmb.modelId
+        );
 
       const rawVecSigs = usePgVectorSql
         ? (
-            await store.searchChunksByVector(queryVector, {
-              embeddingModel: qEmb.modelId,
-              embeddingDimension: queryVector.length,
-              docKind: "signal",
-              includeExpired: filter.includeExpired,
-              domain: filter.domain,
-              category: filter.category,
-              geography: filter.geography,
-              limit: candidatePoolSize,
-              minSimilarity: minVectorSimilarity,
-            })
-          ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
+          await store.searchChunksByVector(queryVector, {
+            embeddingModel: qEmb.modelId,
+            embeddingDimension: queryVector.length,
+            docKind: "signal",
+            includeExpired: filter.includeExpired,
+            domain: filter.domain,
+            category: filter.category,
+            geography: filter.geography,
+            limit: candidatePoolSize,
+            minSimilarity: minVectorSimilarity,
+          })
+        ).map((h) => ({ chunk: h.chunk, score: h.similarity }))
         : searchVectorChunks(
-            queryVector,
-            indexed.chunks,
-            filter,
-            "signal",
-            candidatePoolSize,
-            minVectorSimilarity,
-            qEmb.modelId
-          );
+          queryVector,
+          indexed.chunks,
+          filter,
+          "signal",
+          candidatePoolSize,
+          minVectorSimilarity,
+          qEmb.modelId
+        );
 
       for (const hit of rawVecOpps) {
         const opp = oppById.get(hit.chunk.docId);
@@ -629,8 +630,8 @@ export async function executeResearchQuery(
   const histContext =
     histHits.length > 0
       ? histHits
-          .map((h) => `${h.item.year}: ${h.item.title} — ${h.item.impact}`)
-          .join("\n\n")
+        .map((h) => `${h.item.year}: ${h.item.title} — ${h.item.impact}`)
+        .join("\n\n")
       : "No directly matching historical precedent in the curated 10-year archive for this query.";
 
   const totalMatches = oppHits.length + sigHits.length;
@@ -767,25 +768,25 @@ export async function executeResearchQuery(
   const crossDomainConnections =
     totalMatches > 0
       ? [
-          `Cross-domain lens (${intersection.domainA} × ${intersection.domainB} — ${intersection.evidenceTier ?? "Heuristic"}):`,
-          `• Need: ${intersection.emergingUnmetNeed}`,
-          `• Validation experiment: ${intersection.cheapTestExperiment}`,
-        ]
+        `Cross-domain lens (${intersection.domainA} × ${intersection.domainB} — ${intersection.evidenceTier ?? "Heuristic"}):`,
+        `• Need: ${intersection.emergingUnmetNeed}`,
+        `• Validation experiment: ${intersection.cheapTestExperiment}`,
+      ]
       : [
-          "Cross-domain synthesis withheld because insufficient matching primary evidence was retrieved for this query.",
-        ];
+        "Cross-domain synthesis withheld because insufficient matching primary evidence was retrieved for this query.",
+      ];
 
   const scenarios =
     totalMatches > 0
       ? [
-          `Retrieved ${oppHits.length} opportunity record(s) and ${sigHits.length} signal(s) via ${requestedMode} retrieval.`,
-          ...(oppHits[0]?.item.deadline
-            ? [`Nearest tracked deadline: ${oppHits[0].item.deadline} (${oppHits[0].item.title}).`]
-            : ["No fixed closing deadline detected among top retrieved matches."]),
-        ]
+        `Retrieved ${oppHits.length} opportunity record(s) and ${sigHits.length} signal(s) via ${requestedMode} retrieval.`,
+        ...(oppHits[0]?.item.deadline
+          ? [`Nearest tracked deadline: ${oppHits[0].item.deadline} (${oppHits[0].item.title}).`]
+          : ["No fixed closing deadline detected among top retrieved matches."]),
+      ]
       : [
-          "No scenario projections generated: insufficient retrieved evidence for this query.",
-        ];
+        "No scenario projections generated: insufficient retrieved evidence for this query.",
+      ];
 
   const executionTrace: ResearchExecutionTrace = {
     retrievalMode: requestedMode,
@@ -831,11 +832,11 @@ export async function executeResearchQuery(
     crossDomainConnections:
       graphRagTrace && graphRagTrace.hypotheses.length > 0
         ? [
-            ...graphRagTrace.hypotheses.map(
-              (h) => `[${h.verificationStatus === "verified_evidence" ? "Verified Path" : "Hypothesis"}] ${h.title}: ${h.reasoning}`
-            ),
-            ...crossDomainConnections,
-          ]
+          ...graphRagTrace.hypotheses.map(
+            (h) => `[${h.verificationStatus === "verified_evidence" ? "Verified Path" : "Hypothesis"}] ${h.title}: ${h.reasoning}`
+          ),
+          ...crossDomainConnections,
+        ]
         : crossDomainConnections,
     scenarios,
     sources: Array.from(sourceMap.values()),
@@ -843,6 +844,8 @@ export async function executeResearchQuery(
     confidence,
     isDemo: !hasLiveCorpus && useDemoFallback,
   };
+
+  recordRetrievalMetric(executionTrace.totalLatencyMs, requestedMode);
 
   if (queryCacheKey && finalReport.evidenceStatus !== "insufficient") {
     await cache.setJson(queryCacheKey, finalReport, 300);

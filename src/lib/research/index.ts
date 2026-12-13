@@ -33,6 +33,7 @@ import {
 import { getIntelligenceStore, type IntelligenceStore } from "../storage";
 import { BM25Ranker } from "./bm25";
 import { getVantageCache } from "../cache/redisCache";
+import { executeGraphRagExpansion } from "../graph/graphRag";
 import { analyzeDomainIntersection } from "./intersections";
 import type { IntelligenceRetriever, RetrievalFilter, RetrievedItem } from "./retrieverInterface";
 
@@ -393,6 +394,8 @@ export async function executeResearchQuery(
   let oppHits: Array<RetrievedItem<Opportunity>> = [];
   let sigHits: Array<RetrievedItem<IntelligenceSignal>> = [];
 
+  let graphRagTrace: ResearchReport["graphRagTrace"] | undefined;
+
   if (requestedMode === "bm25") {
     oppHits = bm25OppHits.slice(0, limit);
     sigHits = bm25SigHits.slice(0, limit);
@@ -428,7 +431,89 @@ export async function executeResearchQuery(
       notes: `Reciprocal Rank Fusion (k=60) merged ${fusedOpps.length} opportunities and ${fusedSigs.length} signals.`,
     });
 
-    if (requestedMode === "hybrid_reranked") {
+    if (requestedMode === "graph_rag") {
+      const tGraphStart = performance.now();
+      const graphOut = await executeGraphRagExpansion({
+        query: cleanQuery,
+        opportunities: filteredOpps,
+        signals: filteredSigs,
+        store,
+        maxHops: 2,
+      });
+      graphRagTrace = graphOut.trace;
+
+      const fusedOppMap = new Map(fusedOpps.map((c) => [c.id, c]));
+      for (const [oppId, boost] of graphOut.opportunityBoosts.entries()) {
+        const opp = oppById.get(oppId);
+        if (!opp) continue;
+        const existing = fusedOppMap.get(oppId);
+        if (existing) {
+          existing.rrfScore = Number((existing.rrfScore + boost).toFixed(6));
+        } else {
+          fusedOpps.push({
+            id: opp.id,
+            item: opp,
+            rrfScore: boost,
+            finalScore: boost,
+            bm25Rank: null,
+            bm25Score: 0,
+            vectorRank: null,
+            vectorScore: 0,
+            matchedTerms: [],
+          });
+        }
+      }
+      fusedOpps.sort((a, b) => b.rrfScore - a.rrfScore);
+
+      const fusedSigMap = new Map(fusedSigs.map((c) => [c.id, c]));
+      for (const [sigId, boost] of graphOut.signalBoosts.entries()) {
+        const sig = sigById.get(sigId);
+        if (!sig) continue;
+        const existing = fusedSigMap.get(sigId);
+        if (existing) {
+          existing.rrfScore = Number((existing.rrfScore + boost).toFixed(6));
+        } else {
+          fusedSigs.push({
+            id: sig.id,
+            item: sig,
+            rrfScore: boost,
+            finalScore: boost,
+            bm25Rank: null,
+            bm25Score: 0,
+            vectorRank: null,
+            vectorScore: 0,
+            matchedTerms: [],
+          });
+        }
+      }
+      fusedSigs.sort((a, b) => b.rrfScore - a.rrfScore);
+
+      oppHits = fusedOpps.slice(0, limit).map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.rrfScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "graph_rag_multi_hop",
+        };
+      });
+      sigHits = fusedSigs.slice(0, limit).map((c) => {
+        if (c.bestChunk) bestChunkByDocId.set(c.id, c.bestChunk);
+        return {
+          item: c.item,
+          score: c.rrfScore,
+          matchedTerms: c.matchedTerms,
+          retrievalMethod: "graph_rag_multi_hop",
+        };
+      });
+
+      stages.push({
+        stage: "graph_rag_traversal",
+        durationMs: Number((performance.now() - tGraphStart).toFixed(2)),
+        candidateCount: graphOut.trace.paths.length,
+        notes: `Linked ${graphOut.trace.linkedEntities.length} entities, traversed ${graphOut.trace.paths.length} bounded paths (${graphOut.trace.verifiedEdgeCount} verified edges, ${graphOut.trace.hypotheses.length} hypotheses).`,
+      });
+    } else if (requestedMode === "hybrid_reranked") {
       const tRerankStart = performance.now();
       const rerankedOpps = rerankCandidates(
         cleanQuery,
@@ -740,8 +825,18 @@ export async function executeResearchQuery(
     evidenceStatus,
     retrievalMode: retrievalModeLabel,
     executionTrace,
+    graphRagTrace,
+    graphHypotheses: graphRagTrace?.hypotheses,
     missingEvidenceNote,
-    crossDomainConnections,
+    crossDomainConnections:
+      graphRagTrace && graphRagTrace.hypotheses.length > 0
+        ? [
+            ...graphRagTrace.hypotheses.map(
+              (h) => `[${h.verificationStatus === "verified_evidence" ? "Verified Path" : "Hypothesis"}] ${h.title}: ${h.reasoning}`
+            ),
+            ...crossDomainConnections,
+          ]
+        : crossDomainConnections,
     scenarios,
     sources: Array.from(sourceMap.values()),
     generatedAt: new Date().toISOString(),

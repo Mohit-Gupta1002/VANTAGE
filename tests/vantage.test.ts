@@ -1575,3 +1575,64 @@ test("Phase 4 Knowledge Graph: entity alias normalization, duplicate resolution,
 
   await sqlite.close();
 });
+
+test("Phase 4 Graph RAG: multi-hop reasoning across regulations, document intelligence, procurement & India startups + abstention on unrelated queries", async () => {
+  const sqlite = new SqliteIntelligenceStore(":memory:");
+  const regOpp = normalizeOpportunity(
+    {
+      sourceId: "grants_gov",
+      sourceName: "IndiaAI",
+      externalId: "grag-1",
+      title: "Enterprise Procurement Automation Challenge (India)",
+      description:
+        "Grant for enterprise document intelligence and automated compliance workflows under India DPDP regulation.",
+      category: "Competitions & Grants",
+      domains: ["Artificial Intelligence", "Legaltech & Operations"],
+      tags: ["Procurement Automation", "Enterprise Document Intelligence", "DPDP"],
+      organization: "MeitY",
+      originalSourceUrl: "https://indiaai.gov.in/procurement-challenge",
+      publishedAt: "2026-12-01",
+      deadline: "2027-05-01",
+      geography: "Bengaluru, India",
+      remoteAvailability: "hybrid",
+      eligibilityCriteria: ["Indian startups & researchers"],
+      evidenceExcerpts: [
+        "IndiaAI funds procurement automation and enterprise document intelligence compliant with DPDP AI regulation.",
+      ],
+      qualityTier: "primary_official",
+      authorityNote: "Official notice",
+    },
+    NOW
+  )!;
+  await sqlite.upsertOpportunities([regOpp]);
+
+  const graphReport = await executeResearchQuery({
+    query:
+      "Find connections between emerging AI regulations, enterprise document intelligence, procurement automation and startup opportunities in India",
+    retrievalMode: "graph_rag",
+    includeDemoFallback: false,
+    enableGemini: false,
+    store: sqlite,
+  });
+
+  assert.equal(graphReport.executionTrace?.retrievalMode, "graph_rag");
+  assert.ok((graphReport.matchedOpportunities?.length ?? 0) >= 1);
+  assert.ok((graphReport.graphRagTrace?.linkedEntities.length ?? 0) >= 1);
+  assert.ok((graphReport.graphHypotheses?.length ?? 0) >= 1);
+  assert.ok(
+    graphReport.executionTrace?.stages.some((s) => s.stage === "graph_rag_traversal")
+  );
+
+  // Nonsense query must NOT invent graph paths or hypotheses
+  const unrelatedReport = await executeResearchQuery({
+    query: "medieval underwater pottery guild submarines",
+    retrievalMode: "graph_rag",
+    includeDemoFallback: false,
+    enableGemini: false,
+    store: sqlite,
+  });
+  assert.equal(unrelatedReport.evidenceStatus, "insufficient");
+  assert.equal(unrelatedReport.graphHypotheses?.length ?? 0, 0);
+
+  await sqlite.close();
+});

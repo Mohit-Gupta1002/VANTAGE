@@ -76,7 +76,7 @@ export const RetrieveEvidenceSchema = z.object({
   query: z.string().min(2).max(250),
   domain: z.string().max(80).optional(),
   geography: z.string().max(80).optional(),
-  retrievalMode: z.enum(["bm25", "semantic", "hybrid_rrf", "hybrid_reranked"]).optional(),
+  retrievalMode: z.enum(["bm25", "semantic", "hybrid_rrf", "hybrid_reranked", "graph_rag"]).optional(),
   limit: z.number().int().min(1).max(12).optional(),
 });
 

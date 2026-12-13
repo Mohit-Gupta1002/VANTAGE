@@ -22,7 +22,12 @@ export interface RetrievedItem<T> {
   item: T;
   score: number;
   matchedTerms: string[];
-  retrievalMethod: "bm25_lexical" | "hybrid_rrf" | "semantic_vector" | "hybrid_reranked";
+  retrievalMethod:
+    | "bm25_lexical"
+    | "hybrid_rrf"
+    | "semantic_vector"
+    | "hybrid_reranked"
+    | "graph_rag_multi_hop";
 }
 
 /**

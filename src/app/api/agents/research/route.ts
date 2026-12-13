@@ -20,6 +20,7 @@ const ALLOWED_RETRIEVAL_MODES = new Set<RetrievalMode>([
   "semantic",
   "hybrid_rrf",
   "hybrid_reranked",
+  "graph_rag",
 ]);
 
 interface AgentResearchRequestBody {

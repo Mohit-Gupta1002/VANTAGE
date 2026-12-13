@@ -145,6 +145,54 @@ def build_adk_tools(bridge: VantageMcpBridge, human_approved: bool = False) -> D
             human_approved=human_approved,
         )
 
+    def search_knowledge_graph(
+        query: str,
+        entityType: str = "",
+        limit: int = 12,
+    ) -> Dict[str, Any]:
+        """Search Knowledge Graph entities (organizations, technologies, regulations, geographies, programmes)."""
+        args: Dict[str, Any] = {"query": query, "limit": limit}
+        if entityType:
+            args["entityType"] = entityType
+        return bridge.call_tool("search_knowledge_graph", args)
+
+    def get_entity_relationships(
+        entityId: str,
+        maxHops: int = 2,
+        limit: int = 12,
+    ) -> Dict[str, Any]:
+        """Traverse verified direct edges and bounded multi-hop graph paths for a normalized entity ID."""
+        return bridge.call_tool(
+            "get_entity_relationships",
+            {"entityId": entityId, "maxHops": maxHops, "limit": limit},
+        )
+
+    def retrieve_connected_evidence(
+        query: str,
+        maxHops: int = 2,
+    ) -> Dict[str, Any]:
+        """Retrieve multi-hop Graph RAG paths connecting query entities, regulations, and opportunities."""
+        return bridge.call_tool("retrieve_connected_evidence", {"query": query, "maxHops": maxHops})
+
+    def retrieve_agent_memory(
+        tier: str = "semantic",
+        onlyConfirmed: bool = True,
+        limit: int = 15,
+    ) -> Dict[str, Any]:
+        """Read authorized, user-isolated agent memories (requires user confirmation for preferences)."""
+        return bridge.call_tool(
+            "retrieve_agent_memory",
+            {"tier": tier, "onlyConfirmed": onlyConfirmed, "limit": limit},
+        )
+
+    def get_previous_research(limit: int = 10) -> Dict[str, Any]:
+        """Retrieve previous research sessions and outcomes for continuity (requires authorization)."""
+        return bridge.call_tool("get_previous_research", {"limit": limit})
+
+    def find_cross_domain_opportunities(query: str, limit: int = 5) -> Dict[str, Any]:
+        """Find cross-domain opportunity hypotheses connecting regulations, technologies, and startups."""
+        return bridge.call_tool("find_cross_domain_opportunities", {"query": query, "limit": limit})
+
     return {
         "search_opportunities": search_opportunities,
         "get_opportunity_details": get_opportunity_details,
@@ -153,5 +201,11 @@ def build_adk_tools(bridge: VantageMcpBridge, human_approved: bool = False) -> D
         "get_source_health": get_source_health,
         "evaluate_opportunity_fit": evaluate_opportunity_fit,
         "retrieve_historical_context": retrieve_historical_context,
+        "search_knowledge_graph": search_knowledge_graph,
+        "get_entity_relationships": get_entity_relationships,
+        "retrieve_connected_evidence": retrieve_connected_evidence,
+        "retrieve_agent_memory": retrieve_agent_memory,
+        "get_previous_research": get_previous_research,
+        "find_cross_domain_opportunities": find_cross_domain_opportunities,
         "propose_save_opportunity": propose_save_opportunity,
     }

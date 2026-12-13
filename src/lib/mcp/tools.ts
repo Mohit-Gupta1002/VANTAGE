@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type {
   DomainType,
+  KgEntityType,
+  MemoryTier,
   Opportunity,
   OpportunityCategory,
   RemoteAvailability,
@@ -8,8 +10,11 @@ import type {
 } from "../../types/index";
 import { RAW_HISTORICAL_EVENTS, RAW_SIGNALS, SEED_OPPORTUNITIES } from "../data/seed";
 import { DEFAULT_USER_PROFILE } from "../data/profile";
+import { executeGraphRagExpansion } from "../graph/graphRag";
+import { linkQueryEntities, traverseBoundedPaths } from "../graph/traversal";
 import { getAllSourceHealth } from "../ingestion/pipeline";
 import { logEvent } from "../logging/logger";
+import { AgentMemoryStore } from "../memory/agentMemoryStore";
 import { executeResearchQuery, LexicalBM25Retriever } from "../research";
 import { BM25Ranker } from "../research/bm25";
 import { calculatePersonalFit } from "../scoring";
@@ -24,6 +29,12 @@ export const READONLY_MCP_TOOL_NAMES = [
   "get_source_health",
   "evaluate_opportunity_fit",
   "retrieve_historical_context",
+  "search_knowledge_graph",
+  "get_entity_relationships",
+  "retrieve_connected_evidence",
+  "retrieve_agent_memory",
+  "get_previous_research",
+  "find_cross_domain_opportunities",
 ] as const;
 
 export const STATE_CHANGING_MCP_TOOL_NAMES = ["propose_save_opportunity"] as const;
@@ -35,6 +46,8 @@ export type McpToolName =
 export interface McpExecutionContext {
   authorized: boolean;
   humanApproved?: boolean;
+  userId?: string;
+  workspaceId?: string;
   actor?: string;
   store?: IntelligenceStore;
   opportunitiesOverride?: Opportunity[];
@@ -99,6 +112,38 @@ export const ProposeSaveOpportunitySchema = z.object({
   notes: z.string().max(1000).optional(),
   nextAction: z.string().max(300).optional(),
   humanApproved: z.boolean().optional(),
+});
+
+export const SearchKnowledgeGraphSchema = z.object({
+  query: z.string().min(2).max(250),
+  entityType: z.string().max(60).optional(),
+  limit: z.number().int().min(1).max(30).optional(),
+});
+
+export const GetEntityRelationshipsSchema = z.object({
+  entityId: z.string().min(2).max(120),
+  maxHops: z.number().int().min(1).max(3).optional(),
+  limit: z.number().int().min(1).max(25).optional(),
+});
+
+export const RetrieveConnectedEvidenceSchema = z.object({
+  query: z.string().min(2).max(250),
+  maxHops: z.number().int().min(1).max(3).optional(),
+});
+
+export const RetrieveAgentMemorySchema = z.object({
+  tier: z.enum(["working", "episodic", "semantic"]).optional(),
+  onlyConfirmed: z.boolean().optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+
+export const GetPreviousResearchSchema = z.object({
+  limit: z.number().int().min(1).max(30).optional(),
+});
+
+export const FindCrossDomainOpportunitiesSchema = z.object({
+  query: z.string().min(2).max(250),
+  limit: z.number().int().min(1).max(10).optional(),
 });
 
 function hasInjectionRisk(args: Record<string, unknown>): string | null {
@@ -481,6 +526,181 @@ export async function executeVantageMcpTool(
         status: "ok",
         durationMs: Number((performance.now() - t0).toFixed(2)),
         data: { saved: true, record },
+      };
+    }
+
+    if (toolName === "search_knowledge_graph") {
+      const parsed = SearchKnowledgeGraphSchema.parse(rawArgs);
+      const q = sanitizeExternalText(parsed.query, 250);
+      const entities = await store.listKgEntities({
+        entityType: parsed.entityType as KgEntityType | undefined,
+        query: q,
+        limit: parsed.limit ?? 15,
+      });
+      const fallbackLinked =
+        entities.length > 0
+          ? entities
+          : linkQueryEntities(q, await store.listKgEntities({ limit: 300 }), parsed.limit ?? 10);
+      logEvent("info", "mcp_tool_executed", { toolName, count: fallbackLinked.length });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: { count: fallbackLinked.length, entities: fallbackLinked },
+      };
+    }
+
+    if (toolName === "get_entity_relationships") {
+      const parsed = GetEntityRelationshipsSchema.parse(rawArgs);
+      const entityId = sanitizeExternalText(parsed.entityId, 120);
+      const [entities, directEdges, allEdges] = await Promise.all([
+        store.listKgEntities({ limit: 400 }),
+        store.listKgEdges({ entityId, limit: parsed.limit ?? 25 }),
+        store.listKgEdges({ limit: 600 }),
+      ]);
+      const paths = traverseBoundedPaths({
+        seedEntityIds: [entityId],
+        entities,
+        edges: allEdges,
+        maxHops: parsed.maxHops ?? 2,
+        maxPaths: parsed.limit ?? 12,
+      });
+      logEvent("info", "mcp_tool_executed", { toolName, entityId, pathsCount: paths.length });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: { entityId, edgesCount: directEdges.length, edges: directEdges, paths },
+      };
+    }
+
+    if (toolName === "retrieve_connected_evidence") {
+      const parsed = RetrieveConnectedEvidenceSchema.parse(rawArgs);
+      const opps = ctx.opportunitiesOverride ?? (await store.getOpportunities({ includeExpired: false }));
+      const sigs = await store.getSignals();
+      const expansion = await executeGraphRagExpansion({
+        query: sanitizeExternalText(parsed.query, 250),
+        opportunities: opps.length > 0 ? opps : SEED_OPPORTUNITIES,
+        signals: sigs.length > 0 ? sigs : RAW_SIGNALS,
+        store,
+        maxHops: parsed.maxHops ?? 2,
+      });
+      logEvent("info", "mcp_tool_executed", {
+        toolName,
+        pathsCount: expansion.trace.paths.length,
+        hypothesesCount: expansion.trace.hypotheses.length,
+      });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: {
+          linkedEntities: expansion.trace.linkedEntities,
+          verifiedEdgeCount: expansion.trace.verifiedEdgeCount,
+          inferredEdgeCount: expansion.trace.inferredEdgeCount,
+          paths: expansion.trace.paths,
+          hypotheses: expansion.trace.hypotheses,
+        },
+      };
+    }
+
+    if (toolName === "retrieve_agent_memory") {
+      if (!ctx.authorized) {
+        return {
+          ok: false,
+          toolName,
+          readOnly: true,
+          status: "blocked_unauthorized",
+          durationMs: Number((performance.now() - t0).toFixed(2)),
+          error: "Authorization required to read isolated agent memory.",
+        };
+      }
+      const parsed = RetrieveAgentMemorySchema.parse(rawArgs);
+      const memStore = new AgentMemoryStore(store);
+      const userId = ctx.userId ?? "workstation-owner";
+      const workspaceId = ctx.workspaceId ?? "default";
+      const entries = await memStore.listMemories({
+        userId,
+        workspaceId,
+        tier: parsed.tier as MemoryTier | undefined,
+        onlyConfirmed: parsed.onlyConfirmed ?? true,
+        limit: parsed.limit ?? 20,
+      });
+      logEvent("info", "mcp_tool_executed", { toolName, count: entries.length });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: { userId, workspaceId, count: entries.length, entries },
+      };
+    }
+
+    if (toolName === "get_previous_research") {
+      if (!ctx.authorized) {
+        return {
+          ok: false,
+          toolName,
+          readOnly: true,
+          status: "blocked_unauthorized",
+          durationMs: Number((performance.now() - t0).toFixed(2)),
+          error: "Authorization required to inspect private research history.",
+        };
+      }
+      const parsed = GetPreviousResearchSchema.parse(rawArgs);
+      const userId = ctx.userId ?? "workstation-owner";
+      const workspaceId = ctx.workspaceId ?? "default";
+      const history = await store.getResearchHistory({
+        userId,
+        workspaceId,
+        limit: parsed.limit ?? 15,
+      });
+      logEvent("info", "mcp_tool_executed", { toolName, count: history.length });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: { userId, workspaceId, count: history.length, history },
+      };
+    }
+
+    if (toolName === "find_cross_domain_opportunities") {
+      const parsed = FindCrossDomainOpportunitiesSchema.parse(rawArgs);
+      const report = await executeResearchQuery({
+        query: sanitizeExternalText(parsed.query, 250),
+        retrievalMode: "graph_rag",
+        limit: parsed.limit ?? 5,
+        includeDemoFallback: false,
+        enableGemini: false,
+        store,
+        opportunitiesOverride: ctx.opportunitiesOverride,
+      });
+      logEvent("info", "mcp_tool_executed", {
+        toolName,
+        opportunities: report.matchedOpportunities?.length ?? 0,
+        hypotheses: report.graphHypotheses?.length ?? 0,
+      });
+      return {
+        ok: true,
+        toolName,
+        readOnly: true,
+        status: "ok",
+        durationMs: Number((performance.now() - t0).toFixed(2)),
+        data: {
+          evidenceStatus: report.evidenceStatus,
+          matchedOpportunities: report.matchedOpportunities ?? [],
+          hypotheses: report.graphHypotheses ?? [],
+          linkedEntities: report.graphRagTrace?.linkedEntities ?? [],
+        },
       };
     }
 

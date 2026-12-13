@@ -2,11 +2,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   EvaluateOpportunityFitSchema,
+  FindCrossDomainOpportunitiesSchema,
+  GetEntityRelationshipsSchema,
   GetOpportunityDetailsSchema,
+  GetPreviousResearchSchema,
   GetSourceHealthSchema,
   ProposeSaveOpportunitySchema,
+  RetrieveAgentMemorySchema,
+  RetrieveConnectedEvidenceSchema,
   RetrieveEvidenceSchema,
   RetrieveHistoricalContextSchema,
+  SearchKnowledgeGraphSchema,
   SearchOpportunitiesSchema,
   SearchSignalsSchema,
   executeVantageMcpTool,
@@ -162,6 +168,96 @@ server.registerTool(
       await executeVantageMcpTool("propose_save_opportunity", args, {
         authorized: mcpAuthorized,
         humanApproved: mcpHumanApproved,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "search_knowledge_graph",
+  {
+    description: "Search persisted Knowledge Graph entities (organizations, technologies, regulations, geographies, programmes) (read-only).",
+    inputSchema: SearchKnowledgeGraphSchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("search_knowledge_graph", args, {
+        authorized: mcpAuthorized,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "get_entity_relationships",
+  {
+    description: "Retrieve direct edges and bounded multi-hop graph paths for a normalized Knowledge Graph entity ID (read-only).",
+    inputSchema: GetEntityRelationshipsSchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("get_entity_relationships", args, {
+        authorized: mcpAuthorized,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "retrieve_connected_evidence",
+  {
+    description: "Traverse verified multi-hop Knowledge Graph paths linking query concepts to opportunities, regulations, and signals (read-only).",
+    inputSchema: RetrieveConnectedEvidenceSchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("retrieve_connected_evidence", args, {
+        authorized: mcpAuthorized,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "retrieve_agent_memory",
+  {
+    description: "Read user/workspace-isolated confirmed agent memories (working/episodic/semantic) (read-only, requires authorization).",
+    inputSchema: RetrieveAgentMemorySchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("retrieve_agent_memory", args, {
+        authorized: mcpAuthorized,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "get_previous_research",
+  {
+    description: "Retrieve user-isolated prior research sessions and outcomes for continuity (read-only, requires authorization).",
+    inputSchema: GetPreviousResearchSchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("get_previous_research", args, {
+        authorized: mcpAuthorized,
+        actor: "mcp_stdio",
+      })
+    )
+);
+
+server.registerTool(
+  "find_cross_domain_opportunities",
+  {
+    description: "Execute Graph RAG multi-hop retrieval connecting cross-domain regulations, technologies, and opportunities (read-only).",
+    inputSchema: FindCrossDomainOpportunitiesSchema,
+  },
+  async (args) =>
+    formatToolOutput(
+      await executeVantageMcpTool("find_cross_domain_opportunities", args, {
+        authorized: mcpAuthorized,
         actor: "mcp_stdio",
       })
     )

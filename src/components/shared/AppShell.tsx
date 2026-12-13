@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Lock,
   Unlock,
+  Network,
 } from "lucide-react";
 
 export type NavTab =
@@ -27,6 +28,7 @@ export type NavTab =
   | "feed"
   | "historical"
   | "intersections"
+  | "graph"
   | "discover"
   | "scenarios"
   | "saved"
@@ -83,6 +85,7 @@ export function AppShell({
     { id: "feed", label: "Intelligence Feed", icon: Radio },
     { id: "historical", label: "Historical Intelligence", icon: History },
     { id: "intersections", label: "Intersection Lab", icon: Layers },
+    { id: "graph", label: "Knowledge Graph", icon: Network },
     { id: "discover", label: "Discover Opportunities", icon: Compass },
     { id: "scenarios", label: "Future Scenarios", icon: GitFork },
     { id: "saved", label: "My Opportunities", icon: Bookmark, badge: savedCount },

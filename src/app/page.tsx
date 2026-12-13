@@ -28,6 +28,7 @@ import { ActionTrackerView } from "@/components/tracker/ActionTrackerView";
 import { ProfileSettingsView } from "@/components/profile/ProfileSettingsView";
 import { OpportunityDetailModal } from "@/components/opportunities/OpportunityDetailModal";
 import { ResearchModal } from "@/components/research/ResearchModal";
+import { KnowledgeGraphView } from "@/components/graph/KnowledgeGraphView";
 
 const STORAGE_KEY_PROFILE = "vantage_user_profile_v1";
 
@@ -355,6 +356,14 @@ export default function VantageApp() {
       {currentTab === "historical" && <HistoricalView events={RAW_HISTORICAL_EVENTS} />}
 
       {currentTab === "intersections" && <IntersectionLabView profile={userProfile} />}
+
+      {currentTab === "graph" && (
+        <KnowledgeGraphView
+          onSelectQuery={() => {
+            setIsSearchOpen(true);
+          }}
+        />
+      )}
 
       {currentTab === "discover" && (
         <DiscoverOpportunitiesView

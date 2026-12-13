@@ -10,6 +10,7 @@ import type {
   RetrievalMode,
 } from "../../types/index";
 import { executeVantageMcpTool, type McpToolResult } from "../mcp/tools";
+import { AgentMemoryStore } from "../memory/agentMemoryStore";
 import { executeResearchQuery } from "../research";
 import { detectPromptInjection, sanitizeExternalText } from "../security/sanitize";
 import type { IntelligenceStore } from "../storage";
@@ -565,7 +566,7 @@ export async function executeAgenticResearch(
     ? "completed"
     : "fallback";
 
-  return {
+  const observatoryReport: AgentObservatoryReport = {
     runId,
     mode: opts.mode,
     objective,
@@ -603,4 +604,30 @@ export async function executeAgenticResearch(
       : `${opts.mode} orchestrated ${agents.length} agent stage(s) and ${toolCalls.length} MCP tool calls, verifying ${verifiedClaims.length} claim(s) across ${report.evidenceExcerpts?.length ?? 0} source excerpts.`,
     recommendedActions,
   };
+
+  // Persist research continuity & ADK session state for authorized callers without overrides
+  if (opts.authorized && !opts.opportunitiesOverride) {
+    try {
+      const memStore = new AgentMemoryStore(opts.store);
+      await memStore.recordResearchEpisode({
+        userId: "workstation-owner",
+        workspaceId: "default",
+        sessionId: runId,
+        objective,
+        executionMode: opts.mode,
+        retrievalMode: opts.retrievalMode ?? "hybrid_rrf",
+        evidenceStatus: report.evidenceStatus ?? "insufficient",
+        matchedOpportunityIds: (report.matchedOpportunities ?? []).map((m) => m.id),
+        verifiedClaimsCount: verifiedClaims.length,
+        executionOrigin: observatoryReport.executionOrigin,
+        latencyMs: observatoryReport.totalLatencyMs,
+        summary: observatoryReport.strategicBriefing,
+        consentGranted: false,
+      });
+    } catch {
+      // Non-fatal session persistence error
+    }
+  }
+
+  return observatoryReport;
 }

@@ -995,12 +995,18 @@ test("Phase 3 MCP Protocol: genuine Client <-> StdioClientTransport handshake, t
     const names = listed.tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
       "evaluate_opportunity_fit",
+      "find_cross_domain_opportunities",
+      "get_entity_relationships",
       "get_opportunity_details",
+      "get_previous_research",
       "get_source_health",
       "propose_save_opportunity",
+      "retrieve_agent_memory",
+      "retrieve_connected_evidence",
       "retrieve_evidence",
       "retrieve_historical_context",
       "search_intelligence_signals",
+      "search_knowledge_graph",
       "search_opportunities",
     ]);
 

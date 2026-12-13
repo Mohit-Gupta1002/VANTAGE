@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AgentExecutionMode,
   AgentObservatoryReport,
+  ResearchHistoryEntry,
   ResearchReport,
   RetrievalMode,
 } from "@/types";
@@ -27,6 +28,7 @@ import {
   Bot,
   ShieldCheck,
   Terminal,
+  Network,
 } from "lucide-react";
 
 interface ResearchModalProps {
@@ -55,6 +57,17 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<ResearchReport | null>(null);
   const [observatory, setObservatory] = useState<AgentObservatoryReport | null>(null);
+  const [recentHistory, setRecentHistory] = useState<ResearchHistoryEntry[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch("/api/history")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { history?: ResearchHistoryEntry[] } | null) => {
+        if (d?.history) setRecentHistory(d.history.slice(0, 4));
+      })
+      .catch(() => {});
+  }, [isOpen, report]);
 
   if (!isOpen) return null;
 
@@ -191,6 +204,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
               className="bg-[#0c1017] border border-slate-700 rounded-lg px-3 py-2 text-xs text-cyan-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="hybrid_rrf">Hybrid (RRF)</option>
+              <option value="graph_rag">Graph RAG (Multi-Hop)</option>
               <option value="hybrid_reranked">Hybrid + Reranked</option>
               <option value="semantic">Semantic Vector</option>
               <option value="bm25">Lexical BM25</option>
@@ -229,6 +243,22 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
             <button type="button" onClick={() => setQuery("remote python AI")} className="text-cyan-400 hover:underline">
               remote python AI
             </button>
+            {recentHistory.length > 0 && (
+              <>
+                <span className="text-slate-600">|</span>
+                <span className="text-slate-400">History:</span>
+                {recentHistory.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => setQuery(h.objective)}
+                    className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:border-cyan-500/40 truncate max-w-[160px]"
+                  >
+                    {h.objective}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         </form>
 
@@ -434,6 +464,50 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                 </div>
               )}
 
+              {/* Graph RAG Paths & Cross-Domain Opportunity Hypotheses */}
+              {report.graphRagTrace && report.graphRagTrace.linkedEntities.length > 0 && (
+                <div
+                  data-testid="graph-rag-panel"
+                  className="p-4 rounded-lg bg-[#0e141f] border border-emerald-800/50 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Network className="w-3.5 h-3.5" /> Graph RAG Multi-Hop Evidence ({report.graphRagTrace.paths.length} paths)
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {report.graphRagTrace.verifiedEdgeCount} verified edges • {report.graphRagTrace.inferredEdgeCount} inferred edges
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {report.graphRagTrace.linkedEntities.map((ent) => (
+                      <span
+                        key={ent.id}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-700/40 text-emerald-200"
+                      >
+                        {ent.name} ({ent.entityType.replace(/_/g, " ")})
+                      </span>
+                    ))}
+                  </div>
+                  {(report.graphHypotheses ?? []).map((hyp) => (
+                    <div key={hyp.hypothesisId} className="p-2.5 rounded bg-[#090d14] border border-slate-800 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-white">{hyp.title}</span>
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            hyp.verificationStatus === "verified_evidence"
+                              ? "bg-emerald-950/50 text-emerald-300 border-emerald-700/50"
+                              : "bg-amber-950/50 text-amber-300 border-amber-700/50"
+                          }`}
+                        >
+                          {hyp.verificationStatus === "verified_evidence" ? "VERIFIED PATH" : "HYPOTHESIS"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">{hyp.reasoning}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Research Evidence Panel: Methodology, Freshness Summary, Limitations & Claims */}
               <div
                 data-testid="research-evidence-panel"
@@ -445,7 +519,7 @@ export function ResearchModal({ isOpen, onClose, initialQuery = "" }: ResearchMo
                   </span>
                   {report.executionTrace && (
                     <span className="text-[10px] font-mono text-slate-400">
-                      Method: {report.executionTrace.retrievalMode} • Embedder: {report.executionTrace.embeddingProvider} • Synthesis: {report.executionTrace.synthesisMode}
+                      Method: {report.executionTrace.retrievalMode} • Embedder: {report.executionTrace.embeddingProvider} • Vector: {report.executionTrace.vectorBackend ?? "sqlite_memory"} • Cache: {report.executionTrace.cacheStats.redisCacheHit ? "HIT" : "MISS"} ({report.executionTrace.cacheStats.cacheBackend ?? "memory_fallback"}) • Synthesis: {report.executionTrace.synthesisMode}
                     </span>
                   )}
                 </div>

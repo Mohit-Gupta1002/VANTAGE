@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import type { UserProfile } from "@/types";
+import React, { useCallback, useEffect, useState } from "react";
+import type { AgentMemoryEntry, CacheTelemetryStats, MemoryTier, UserProfile } from "@/types";
 import {
   User,
   ShieldAlert,
@@ -10,6 +10,9 @@ import {
   CheckCircle2,
   X,
   Target,
+  BrainCircuit,
+  Trash2,
+  Check,
 } from "lucide-react";
 
 interface ProfileSettingsViewProps {
@@ -23,6 +26,101 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
   const [newGoal, setNewGoal] = useState("");
   const [newConstraint, setNewConstraint] = useState("");
   const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // Agent Memory management state (Phase 4)
+  const [memories, setMemories] = useState<AgentMemoryEntry[]>([]);
+  const [cacheStats, setCacheStats] = useState<CacheTelemetryStats | null>(null);
+  const [memError, setMemError] = useState<string | null>(null);
+  const [newMemTier, setNewMemTier] = useState<MemoryTier>("semantic");
+  const [newMemKey, setNewMemKey] = useState("");
+  const [newMemContent, setNewMemContent] = useState("");
+  const [memConsent, setMemConsent] = useState(false);
+
+  const loadMemories = useCallback(async () => {
+    try {
+      const res = await fetch("/api/memory");
+      if (!res.ok) {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        setMemError(d.error ?? "Unlock workstation to inspect private agent memory.");
+        return;
+      }
+      const data = (await res.json()) as {
+        memories?: AgentMemoryEntry[];
+        cacheStats?: CacheTelemetryStats;
+      };
+      setMemories(data.memories ?? []);
+      setCacheStats(data.cacheStats ?? null);
+      setMemError(null);
+    } catch {
+      setMemError("Network error loading agent memory.");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/memory")
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (!active) return;
+        const typed = data as {
+          error?: string;
+          memories?: AgentMemoryEntry[];
+          cacheStats?: CacheTelemetryStats;
+        };
+        if (!ok) {
+          setMemError(typed.error ?? "Unlock workstation to inspect private agent memory.");
+          return;
+        }
+        setMemories(typed.memories ?? []);
+        setCacheStats(typed.cacheStats ?? null);
+        setMemError(null);
+      })
+      .catch(() => {
+        if (active) setMemError("Network error loading agent memory.");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAddMemory = async () => {
+    if (!newMemKey.trim() || !newMemContent.trim()) return;
+    setMemError(null);
+    const res = await fetch("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tier: newMemTier,
+        memoryKey: newMemKey.trim(),
+        content: newMemContent.trim(),
+        consentGranted: memConsent,
+        confirmed: memConsent,
+        provenance: "user_preference_panel",
+      }),
+    });
+    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setMemError(d.error ?? "Failed to save agent memory.");
+      return;
+    }
+    setNewMemKey("");
+    setNewMemContent("");
+    await loadMemories();
+  };
+
+  const handleConfirmMemory = async (id: string) => {
+    await fetch("/api/memory", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, confirmed: true }),
+    });
+    await loadMemories();
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    await fetch(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    await loadMemories();
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -382,6 +480,132 @@ export function ProfileSettingsView({ profile, onSaveProfile }: ProfileSettingsV
           </button>
         </div>
       </form>
+
+      {/* Phase 4 Agent Memory Management & Consent Controls */}
+      <div
+        data-testid="agent-memory-panel"
+        className="p-5 rounded-xl bg-[#0c1017] border border-indigo-900/50 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-2">
+              <BrainCircuit className="w-4 h-4 text-indigo-400" /> Persistent Agent Memory & Consent
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Inferred preferences remain unconfirmed until you explicitly approve them. Edit or delete stored entries anytime.
+            </p>
+          </div>
+          {cacheStats && (
+            <span className="text-[10px] font-mono text-slate-400 px-2 py-1 rounded bg-[#080c13] border border-slate-800">
+              Cache: {cacheStats.backend} • Hits {cacheStats.hits} / Misses {cacheStats.misses}
+            </span>
+          )}
+        </div>
+
+        {memError && (
+          <div className="p-2.5 rounded bg-amber-950/30 border border-amber-500/40 text-xs text-amber-200">
+            {memError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+          <select
+            value={newMemTier}
+            onChange={(e) => setNewMemTier(e.target.value as MemoryTier)}
+            aria-label="Memory Tier"
+            className="bg-[#080c13] border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+          >
+            <option value="semantic">Semantic (Preference/Goal)</option>
+            <option value="episodic">Episodic (Decision Note)</option>
+            <option value="working">Working (Current Task)</option>
+          </select>
+          <input
+            type="text"
+            value={newMemKey}
+            onChange={(e) => setNewMemKey(e.target.value)}
+            placeholder="Key (e.g. target_sector)"
+            className="bg-[#080c13] border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+          />
+          <input
+            type="text"
+            value={newMemContent}
+            onChange={(e) => setNewMemContent(e.target.value)}
+            placeholder="Preference or rule..."
+            className="sm:col-span-2 bg-[#080c13] border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={memConsent}
+              onChange={(e) => setMemConsent(e.target.checked)}
+              className="rounded border-slate-600"
+            />
+            <span>Explicit consent granted to persist agent memory</span>
+          </label>
+          <button
+            type="button"
+            onClick={handleAddMemory}
+            className="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-black font-bold text-xs"
+          >
+            Save Memory Entry
+          </button>
+        </div>
+
+        <div className="space-y-2 max-h-[260px] overflow-y-auto">
+          {memories.length === 0 ? (
+            <p className="text-xs text-slate-500">No stored agent memories for this workstation yet.</p>
+          ) : (
+            memories.map((m) => (
+              <div
+                key={m.id}
+                className="p-3 rounded-lg bg-[#080c13] border border-slate-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300">
+                      {m.tier}
+                    </span>
+                    <span className="font-mono text-[11px] text-cyan-300">{m.memoryKey}</span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                        m.confirmed
+                          ? "bg-emerald-950/60 text-emerald-300"
+                          : "bg-amber-950/60 text-amber-300"
+                      }`}
+                    >
+                      {m.confirmed ? "CONFIRMED" : "UNCONFIRMED INFERRED"}
+                    </span>
+                  </div>
+                  <p className="text-slate-200">{m.content}</p>
+                  <p className="text-[10px] text-slate-500">Provenance: {m.provenance}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!m.confirmed && (
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmMemory(m.id)}
+                      className="px-2 py-1 rounded bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 text-[10px] font-semibold flex items-center gap-1"
+                    >
+                      <Check className="w-3 h-3" /> Confirm
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMemory(m.id)}
+                    aria-label={`Delete memory ${m.memoryKey}`}
+                    className="p-1.5 rounded bg-rose-950/40 border border-rose-700/40 text-rose-300 hover:bg-rose-950"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
     </div>
   );
 }

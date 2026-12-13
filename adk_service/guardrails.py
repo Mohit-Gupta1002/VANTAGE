@@ -20,6 +20,18 @@ READONLY_ALLOWLIST = frozenset({
     "get_source_health",
     "evaluate_opportunity_fit",
     "retrieve_historical_context",
+    "search_knowledge_graph",
+    "get_entity_relationships",
+    "retrieve_connected_evidence",
+    "retrieve_agent_memory",
+    "get_previous_research",
+    "find_cross_domain_opportunities",
+})
+
+PROTECTED_AUTH_READONLY_TOOLS = frozenset({
+    "evaluate_opportunity_fit",
+    "retrieve_agent_memory",
+    "get_previous_research",
 })
 
 STATE_CHANGING_TOOLS = frozenset({"propose_save_opportunity"})
@@ -183,10 +195,10 @@ def enforce_before_tool(
             f"Tool '{tool_name}' is blocked by VANTAGE tool allowlist.",
         )
 
-    if tool_name == "evaluate_opportunity_fit" and not ctx.authorized:
+    if tool_name in PROTECTED_AUTH_READONLY_TOOLS and not ctx.authorized:
         return _block(
             "blocked_guardrail",
-            "Authorization required to access user profile for fit evaluation.",
+            f"Authorization required to invoke '{tool_name}' on private profile/memory/history.",
         )
 
     if tool_name in STATE_CHANGING_TOOLS:

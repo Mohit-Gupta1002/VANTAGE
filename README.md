@@ -95,7 +95,7 @@ For full production multi-container setup (`Next.js`, `Python ADK`, `PostgreSQL 
 
 ## 6. Known Limitations & External Verification Scope
 
-- **Live Gemini Online Models (`GEMINI_API_KEY`)**: Neither the local workstation nor public GitHub CI provides a funded `GEMINI_API_KEY`, so neural `768`-d embeddings (`text-embedding-004`), online Gemini RAG synthesis, and online Google ADK LLM calls remain **pending live server credentials**. Deterministic hash embeddings, extractive claims, and offline MCP orchestration are transparently labeled and tested at `$0.00` cost.
+- **Live Gemini Online Models (`GEMINI_API_KEY`)**: Neither the local workstation nor public GitHub CI provides a funded `GEMINI_API_KEY`, so neural `768`-d embeddings (`gemini-embedding-001` with `outputDimensionality: 768`, upgraded after `text-embedding-004` retirement), online Gemini RAG synthesis (`gemini-3.5-flash-lite`), and online Google ADK LLM calls remain **pending live server credentials**. Deterministic hash embeddings, extractive claims, and offline MCP orchestration are transparently labeled and tested at `$0.00` cost.
 - **Browser Prompt API (Gemini Nano)**: `probeBrowserGeminiNano()` probes `window.LanguageModel` / `window.ai` exclusively inside client browsers; server/headless Node never fabricates Gemini Nano availability.
 - **Local Docker vs. CI Docker Compose**: Docker CLI is absent on this Windows workstation, so Docker Compose validation (`docker compose config`, `build`, authenticated Redis/Postgres health checks, Web↔ADK requests, worker health, and container restart persistence) is executed on GitHub Actions Linux (`verify-docker-compose`).
 - **License**: No OSS `LICENSE` file has been committed yet pending explicit repository owner approval.

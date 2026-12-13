@@ -44,5 +44,5 @@ VANTAGE separates **target design goals** from **actual measured results**, sepa
   - Concurrent atomic reservation (`reserveAiExecutionBudget`) prevents parallel TOCTOU budget overruns and reconciles refunds cleanly.
   - `10/10` parallel hybrid/graph research requests succeeded in `210.93 ms` (`$0.00` offline).
 - **Honest Blockers**:
-  1. Live Gemini `768`-d embeddings (`text-embedding-004`), online synthesis, and online Google ADK LLM calls remain **`pending_server_gemini_api_key`** because `GEMINI_API_KEY` is unset in local dev and public CI runners.
+  1. Live Gemini `768`-d embeddings (`gemini-embedding-001` with `outputDimensionality: 768`, upgraded from retired `text-embedding-004`), online synthesis (`gemini-3.5-flash-lite`), and online Google ADK LLM calls remain **`pending_server_gemini_api_key`** because `GEMINI_API_KEY` is unset in local dev and public CI runners.
   2. Live PostgreSQL (`pgvector/pgvector:pg16`), authenticated Redis (`redis:7-alpine`), and multi-container Docker Compose execution run on GitHub Actions Linux CI (`verify-postgres-redis` & `verify-docker-compose`) because Docker Engine is unavailable on the local Windows workstation.

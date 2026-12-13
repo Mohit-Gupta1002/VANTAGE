@@ -7,7 +7,7 @@ import {
   reconcileAiExecutionBudget,
   reserveAiExecutionBudget,
 } from "../security/budget";
-import { resolveEmbeddingSpace } from "../storage/pgvector";
+import { getConfigurableNeuralDimension, resolveEmbeddingSpace } from "../storage/pgvector";
 
 export interface RagEmbeddingProvider {
   readonly providerKind: "gemini" | "local_semantic_hash";
@@ -105,12 +105,17 @@ export class LocalSemanticHashEmbeddingProvider implements RagEmbeddingProvider 
 export class GeminiEmbeddingProvider implements RagEmbeddingProvider {
   public readonly providerKind = "gemini" as const;
   public readonly modelId: string;
-  public readonly dimensions = 768;
+  public readonly dimensions: number;
   private readonly apiKey: string;
 
-  constructor(apiKey: string, modelId = "text-embedding-004") {
+  constructor(
+    apiKey: string,
+    modelId = process.env.VANTAGE_GEMINI_EMBED_MODEL?.trim() || "gemini-embedding-001",
+    dimensions = getConfigurableNeuralDimension()
+  ) {
     this.apiKey = apiKey;
     this.modelId = modelId;
+    this.dimensions = dimensions;
   }
 
   public async embedBatch(texts: string[]): Promise<number[][]> {
@@ -119,6 +124,7 @@ export class GeminiEmbeddingProvider implements RagEmbeddingProvider {
     const requests = texts.map((text) => ({
       model: `models/${this.modelId}`,
       content: { parts: [{ text: text.slice(0, 2000) }] },
+      outputDimensionality: this.dimensions,
     }));
 
     const res = await fetch(endpoint, {

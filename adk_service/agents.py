@@ -28,7 +28,7 @@ from .guardrails import (
 )
 from .tools import VantageMcpBridge, build_adk_tools
 
-ADK_DEFAULT_MODEL = os.getenv("VANTAGE_GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+ADK_DEFAULT_MODEL = os.getenv("VANTAGE_GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
 
 def build_adk_apps(

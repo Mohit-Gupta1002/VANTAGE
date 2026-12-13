@@ -234,6 +234,7 @@ def test_fastapi_health_and_token_auth() -> None:
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
+    assert health.json()["model"] == "gemini-3.5-flash-lite"
 
     prev_token = os.environ.get("VANTAGE_ADMIN_TOKEN")
     os.environ["VANTAGE_ADMIN_TOKEN"] = "adk-secret-token"

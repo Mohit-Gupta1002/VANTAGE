@@ -764,15 +764,21 @@ test("Phase 2 Remediation: citation reference validity separated from claim-evid
   const origFetch = globalThis.fetch;
   const origKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "mock-gemini-key-for-test";
-  globalThis.fetch = (async (url: string | URL | Request) => {
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
     if (u.includes("batchEmbedContents")) {
+      assert.ok(u.includes("gemini-embedding-001"), `Expected active gemini-embedding-001 model URL, got ${u}`);
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as {
+        requests?: Array<{ outputDimensionality?: number }>;
+      };
+      assert.equal(parsedBody.requests?.[0]?.outputDimensionality, 768);
       return new Response(
         JSON.stringify({ embeddings: [{ values: [0.6, 0.8, 0] }] }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
     if (u.includes("generateContent")) {
+      assert.ok(u.includes("gemini-3.5-flash-lite"), `Expected supported gemini-3.5-flash-lite URL, got ${u}`);
       return new Response(
         JSON.stringify({
           candidates: [
@@ -1155,13 +1161,13 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
     /dimension mismatch/i
   );
   const hashSpace = resolveEmbeddingSpace("vantage-local-semantic-hash-v1");
-  const neuralSpace = resolveEmbeddingSpace("text-embedding-004");
+  const neuralSpace = resolveEmbeddingSpace("gemini-embedding-001");
   assert.equal(hashSpace.dimension, 256);
   assert.equal(neuralSpace.dimension, 768);
   assert.notEqual(hashSpace.columnName, neuralSpace.columnName);
   assert.equal(
     assertCompatibleEmbeddingSpace("vantage-local-semantic-hash-v1", new Array(256).fill(0.1), {
-      embeddingModel: "text-embedding-004",
+      embeddingModel: "gemini-embedding-001",
       embeddingDimension: 768,
       embedding: new Array(768).fill(0.1),
     }),
@@ -1228,7 +1234,7 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
     /dimension mismatch/i
   );
   const crossSpaceHits = await sqlite.searchChunksByVector(new Array(768).fill(0.03), {
-    embeddingModel: "text-embedding-004",
+    embeddingModel: "gemini-embedding-001",
     embeddingDimension: 768,
   });
   assert.equal(crossSpaceHits.length, 0);
@@ -1418,8 +1424,8 @@ test("Phase 4 PostgreSQL & pgvector: versioned migrations, parameterized SQL, sp
 
   const mockPool: PgPoolLike = {
     query: (text, params) => runMockQuery(text, params),
-    connect: async () => ({ query: (text, params) => runMockQuery(text, params), release: () => {} }),
-    end: async () => {},
+    connect: async () => ({ query: (text, params) => runMockQuery(text, params), release: () => { } }),
+    end: async () => { },
   };
 
   const pgStore = new PostgresIntelligenceStore(mockPool, "pg-mock-test");

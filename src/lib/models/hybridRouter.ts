@@ -71,7 +71,7 @@ export function selectHybridModelRoute(input: HybridRouteInput): HybridRouteDeci
     budget.allowed;
 
   if (cloudAllowed) {
-    const modelId = process.env.VANTAGE_GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+    const modelId = process.env.VANTAGE_GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
     return {
       taskType: input.taskType,
       selectedBackend: "cloud_gemini",

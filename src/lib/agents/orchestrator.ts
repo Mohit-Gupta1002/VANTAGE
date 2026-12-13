@@ -136,8 +136,8 @@ async function tryExternalAdkService(
         evData.evidenceStatus === "grounded"
           ? "High"
           : evData.evidenceStatus === "partial"
-          ? "Medium"
-          : "Insufficient",
+            ? "Medium"
+            : "Insufficient",
       isDemo: false,
     };
 
@@ -254,7 +254,7 @@ export async function executeAgenticResearch(
       startedAt,
       completedAt: new Date().toISOString(),
       totalLatencyMs: trace?.totalLatencyMs ?? Number((performance.now() - t0).toFixed(2)),
-      model: trace?.synthesisMode === "gemini_rag" ? "gemini-2.5-flash" : "hybrid-rrf-extractive",
+      model: trace?.synthesisMode === "gemini_rag" ? (process.env.VANTAGE_GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite") : "hybrid-rrf-extractive",
       provider: "deterministic_fallback",
       executionOrigin: "offline_adk_tools_fallback",
       fallbackDisclosure: trace?.fallbackDisclosure,
@@ -291,8 +291,8 @@ export async function executeAgenticResearch(
       recommendedActions: isInsufficient
         ? ["Sync live sources or broaden search terms."]
         : (report.matchedOpportunities ?? []).slice(0, 3).map(
-            (m) => `Verify deadline (${m.deadline ?? "unspecified"}) for ${m.title}`
-          ),
+          (m) => `Verify deadline (${m.deadline ?? "unspecified"}) for ${m.title}`
+        ),
     };
   }
 
@@ -382,10 +382,10 @@ export async function executeAgenticResearch(
       res.status === "ok"
         ? "allowed"
         : res.status === "blocked_approval"
-        ? "blocked_approval"
-        : res.status === "blocked_unauthorized" || res.status === "blocked_injection"
-        ? "blocked_guardrail"
-        : "error";
+          ? "blocked_approval"
+          : res.status === "blocked_unauthorized" || res.status === "blocked_injection"
+            ? "blocked_guardrail"
+            : "error";
 
     if (mappedStatus !== "allowed") {
       guardrailsTriggered.push(`${toolName}:${res.status}`);
@@ -488,7 +488,7 @@ export async function executeAgenticResearch(
     status: isInsufficient ? "abstained" : "completed",
     startedAt: new Date().toISOString(),
     durationMs: Number((performance.now() - rStart).toFixed(2)),
-    model: report.executionTrace?.synthesisMode === "gemini_rag" ? "gemini-2.5-flash" : "adk-deterministic-mcp",
+    model: report.executionTrace?.synthesisMode === "gemini_rag" ? (process.env.VANTAGE_GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite") : "adk-deterministic-mcp",
     provider: report.executionTrace?.synthesisMode === "gemini_rag" ? "google_adk_gemini" : "adk_deterministic_tools",
     decisionSummary: `Hybrid retrieval yielded status=${report.evidenceStatus} (${report.evidenceExcerpts?.length ?? 0} excerpts, ${precedentsCount} historical precedents).`,
     inputTokens: report.executionTrace?.costEstimate.llmInputTokens ?? 0,
@@ -591,10 +591,10 @@ export async function executeAgenticResearch(
   const status: AgentObservatoryReport["status"] = approvalRequired
     ? "approval_required"
     : isInsufficient
-    ? "insufficient_evidence"
-    : report.executionTrace?.synthesisMode === "gemini_rag"
-    ? "completed"
-    : "fallback";
+      ? "insufficient_evidence"
+      : report.executionTrace?.synthesisMode === "gemini_rag"
+        ? "completed"
+        : "fallback";
 
   const observatoryReport: AgentObservatoryReport = {
     runId,
@@ -606,7 +606,7 @@ export async function executeAgenticResearch(
     totalLatencyMs: Number((performance.now() - t0).toFixed(2)),
     model:
       report.executionTrace?.synthesisMode === "gemini_rag"
-        ? "gemini-2.5-flash"
+        ? (process.env.VANTAGE_GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite")
         : "adk-deterministic-mcp",
     provider:
       report.executionTrace?.synthesisMode === "gemini_rag"

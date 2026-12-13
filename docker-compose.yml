@@ -22,7 +22,7 @@ services:
     mem_limit: 512m
     cpus: 1.0
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vantage} -d ${POSTGRES_DB:-vantage}"]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vantage} -d ${POSTGRES_DB:-vantage}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -31,7 +31,7 @@ services:
     image: redis:7-alpine
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set before starting Docker Compose}
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set before starting Docker Compose}", "--appendonly", "yes"]
+    command: [ "redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set before starting Docker Compose}", "--appendonly", "yes" ]
     volumes:
       - vantage_redisdata:/data
     networks:
@@ -48,7 +48,7 @@ services:
     mem_limit: 256m
     cpus: 0.5
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --no-auth-warning ping | grep -q PONG"]
+      test: [ "CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --no-auth-warning ping | grep -q PONG" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -69,6 +69,8 @@ services:
       VANTAGE_INGEST_TOKEN: ${VANTAGE_INGEST_TOKEN:?VANTAGE_INGEST_TOKEN must be set to a strong secret before starting Docker Compose}
       VANTAGE_SESSION_SECRET: ${VANTAGE_SESSION_SECRET:?VANTAGE_SESSION_SECRET must be set to a strong HMAC secret before starting Docker Compose}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VANTAGE_GEMINI_MODEL: ${VANTAGE_GEMINI_MODEL:-gemini-3.5-flash-lite}
+      VANTAGE_GEMINI_EMBED_MODEL: ${VANTAGE_GEMINI_EMBED_MODEL:-gemini-embedding-001}
       ADK_SERVICE_URL: http://vantage-adk:8001
     volumes:
       - vantage_data:/app/data
@@ -93,7 +95,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs"]
+    command: [ "node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs" ]
     environment:
       NODE_ENV: production
       VANTAGE_STORAGE_BACKEND: postgres
@@ -103,6 +105,8 @@ services:
       VANTAGE_SCHEDULER_ENABLED: ${VANTAGE_SCHEDULER_ENABLED:-false}
       VANTAGE_SCHEDULER_INTERVAL_MINUTES: ${VANTAGE_SCHEDULER_INTERVAL_MINUTES:-360}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VANTAGE_GEMINI_MODEL: ${VANTAGE_GEMINI_MODEL:-gemini-3.5-flash-lite}
+      VANTAGE_GEMINI_EMBED_MODEL: ${VANTAGE_GEMINI_EMBED_MODEL:-gemini-embedding-001}
     volumes:
       - vantage_data:/app/data
     networks:
@@ -120,7 +124,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs", "--health"]
+      test: [ "CMD", "node", "--import", "./scripts/ts-node-register.mjs", "scripts/worker.mjs", "--health" ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -136,7 +140,7 @@ services:
       VANTAGE_APP_URL: http://vantage-web:3000
       VANTAGE_ADMIN_TOKEN: ${VANTAGE_ADMIN_TOKEN:?VANTAGE_ADMIN_TOKEN must be set to a strong secret before starting Docker Compose}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      VANTAGE_GEMINI_MODEL: ${VANTAGE_GEMINI_MODEL:-gemini-2.5-flash}
+      VANTAGE_GEMINI_MODEL: ${VANTAGE_GEMINI_MODEL:-gemini-3.5-flash-lite}
     # Attached to both internal service mesh (unreachable from host LAN) and egress bridge
     # so live Gemini API HTTPS calls succeed when GEMINI_API_KEY is configured.
     networks:
@@ -152,7 +156,7 @@ services:
     mem_limit: 768m
     cpus: 1.0
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health').read()"]
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health').read()" ]
       interval: 15s
       timeout: 5s
       retries: 3

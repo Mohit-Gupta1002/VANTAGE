@@ -4,7 +4,32 @@ from __future__ import annotations
 
 import hmac
 import os
+from pathlib import Path
 from typing import Literal, Optional
+
+
+def _load_local_env_defaults() -> None:
+    """Safely hydrate unset process vars from .env.local / .env when running locally."""
+    repo_root = Path(__file__).resolve().parent.parent
+    for fname in (".env.local", ".env"):
+        fpath = repo_root / fname
+        if not fpath.is_file():
+            continue
+        try:
+            for raw in fpath.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and val and "replace_with_" not in val and "your_" not in val:
+                    os.environ.setdefault(key, val)
+        except OSError:
+            pass
+
+
+_load_local_env_defaults()
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
